@@ -1,1 +1,132 @@
-//! Module `capability` (Wave 1).
+//! #18 capability lease: Ed25519-signed, short TTL (3s), nonce ring against replay.
+
+use std::collections::{HashSet, VecDeque};
+use std::sync::Arc;
+
+use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
+use ipplane_domain::clock::Clock;
+use parking_lot::Mutex;
+use rand_core::{OsRng, RngCore};
+
+/// A signed, expiring permission to switch one capability ON/OFF.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CapabilityLease {
+    pub account: String,
+    pub capability: String,
+    pub on: bool,
+    pub exp_unix_ms: u64,
+    pub nonce: [u8; 16],
+    pub sig: Vec<u8>,
+}
+
+impl CapabilityLease {
+    fn signed_bytes(&self) -> Vec<u8> {
+        let mut b = Vec::with_capacity(self.account.len() + self.capability.len() + 27);
+        b.extend_from_slice(self.account.as_bytes());
+        b.push(0);
+        b.extend_from_slice(self.capability.as_bytes());
+        b.push(0);
+        b.push(u8::from(self.on));
+        b.extend_from_slice(&self.exp_unix_ms.to_le_bytes());
+        b.extend_from_slice(&self.nonce);
+        b
+    }
+}
+
+/// Why a lease was rejected.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum LeaseError {
+    #[error("lease signature invalid")]
+    BadSignature,
+    #[error("lease expired")]
+    Expired,
+    #[error("lease nonce replayed")]
+    Replay,
+}
+
+/// Issues leases signed with the control-plane key.
+pub struct LeaseIssuer {
+    key: SigningKey,
+    clock: Arc<dyn Clock>,
+    ttl_ms: u64,
+}
+
+impl LeaseIssuer {
+    /// Issuer with a lease lifetime of `ttl_ms`.
+    #[must_use]
+    pub fn new(key: SigningKey, clock: Arc<dyn Clock>, ttl_ms: u64) -> Self {
+        Self { key, clock, ttl_ms }
+    }
+
+    /// Issue a fresh lease with a random nonce.
+    #[must_use]
+    pub fn issue(&self, account: &str, capability: &str, on: bool) -> CapabilityLease {
+        let mut nonce = [0u8; 16];
+        OsRng.fill_bytes(&mut nonce);
+        let mut lease = CapabilityLease {
+            account: account.to_owned(),
+            capability: capability.to_owned(),
+            on,
+            exp_unix_ms: self.clock.now_unix_ms().saturating_add(self.ttl_ms),
+            nonce,
+            sig: Vec::new(),
+        };
+        lease.sig = self.key.sign(&lease.signed_bytes()).to_bytes().to_vec();
+        lease
+    }
+}
+
+struct NonceRing {
+    cap: usize,
+    order: VecDeque<[u8; 16]>,
+    seen: HashSet<[u8; 16]>,
+}
+
+/// Verifies leases: signature, then expiry, then nonce replay.
+pub struct LeaseVerifier {
+    key: VerifyingKey,
+    clock: Arc<dyn Clock>,
+    ring: Mutex<NonceRing>,
+}
+
+impl LeaseVerifier {
+    /// Verifier remembering the last `ring_size` nonces (policy: 1000).
+    #[must_use]
+    pub fn new(key: VerifyingKey, clock: Arc<dyn Clock>, ring_size: usize) -> Self {
+        Self {
+            key,
+            clock,
+            ring: Mutex::new(NonceRing {
+                cap: ring_size.max(1),
+                order: VecDeque::new(),
+                seen: HashSet::new(),
+            }),
+        }
+    }
+
+    /// Accept a lease once.
+    ///
+    /// # Errors
+    /// [`LeaseError::BadSignature`] if the signature does not cover the fields,
+    /// [`LeaseError::Expired`] once `now >= exp_unix_ms`, [`LeaseError::Replay`] for a seen nonce.
+    pub fn verify(&self, lease: &CapabilityLease) -> Result<(), LeaseError> {
+        let sig = Signature::from_slice(&lease.sig).map_err(|_| LeaseError::BadSignature)?;
+        self.key
+            .verify(&lease.signed_bytes(), &sig)
+            .map_err(|_| LeaseError::BadSignature)?;
+        if self.clock.now_unix_ms() >= lease.exp_unix_ms {
+            return Err(LeaseError::Expired);
+        }
+        let mut ring = self.ring.lock();
+        if !ring.seen.insert(lease.nonce) {
+            return Err(LeaseError::Replay);
+        }
+        ring.order.push_back(lease.nonce);
+        while ring.order.len() > ring.cap {
+            if let Some(old) = ring.order.pop_front() {
+                ring.seen.remove(&old);
+            }
+        }
+        Ok(())
+    }
+}

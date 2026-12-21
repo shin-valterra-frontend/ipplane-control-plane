@@ -1,1 +1,108 @@
-//! Integration test `capability_coalesce`.
+//! #18 capability lease (Ed25519, TTL 3s, nonce ring) + 200ms coalescing.
+
+use std::sync::Arc;
+
+use ed25519_dalek::SigningKey;
+use ipplane_control_plane::capability::{LeaseError, LeaseIssuer, LeaseVerifier};
+use ipplane_control_plane::coalesce::{CoalesceWindow, Coalescer};
+use ipplane_domain::clock::ManualClock;
+use rand_core::OsRng;
+
+fn pair(ring: usize) -> (LeaseIssuer, LeaseVerifier, ManualClock) {
+    let clock = ManualClock::new(1_000_000);
+    let sk = SigningKey::generate(&mut OsRng);
+    let vk = sk.verifying_key();
+    (
+        LeaseIssuer::new(sk, Arc::new(clock.clone()), 3_000),
+        LeaseVerifier::new(vk, Arc::new(clock.clone()), ring),
+        clock,
+    )
+}
+
+#[test]
+fn lease_valid_within_ttl() {
+    let (i, v, c) = pair(1000);
+    let l = i.issue("acc_us_01", "media", true);
+    assert_eq!(l.exp_unix_ms, 1_003_000);
+    c.advance(2_999);
+    assert_eq!(v.verify(&l), Ok(()));
+}
+
+#[test]
+fn lease_expired_after_3s() {
+    let (i, v, c) = pair(1000);
+    let l = i.issue("acc_us_01", "media", true);
+    c.advance(3_000);
+    assert_eq!(v.verify(&l), Err(LeaseError::Expired));
+}
+
+#[test]
+fn nonce_replay_rejected() {
+    let (i, v, _c) = pair(1000);
+    let l = i.issue("acc_us_01", "media", true);
+    assert_eq!(v.verify(&l), Ok(()));
+    assert_eq!(v.verify(&l), Err(LeaseError::Replay));
+}
+
+#[test]
+fn tampered_lease_rejected() {
+    let (i, v, _c) = pair(1000);
+    let mut l = i.issue("acc_us_01", "media", false);
+    l.on = true;
+    assert_eq!(v.verify(&l), Err(LeaseError::BadSignature));
+    let mut l2 = i.issue("acc_us_01", "media", false);
+    l2.exp_unix_ms += 60_000;
+    assert_eq!(v.verify(&l2), Err(LeaseError::BadSignature));
+}
+
+#[test]
+fn evicted_nonce_still_expired() {
+    let (i, v, c) = pair(2);
+    let old = i.issue("a", "media", true);
+    assert_eq!(v.verify(&old), Ok(()));
+    for _ in 0..2 {
+        assert_eq!(v.verify(&i.issue("a", "media", true)), Ok(()));
+    }
+    c.advance(3_000);
+    assert_eq!(v.verify(&old), Err(LeaseError::Expired));
+}
+
+#[test]
+fn coalesce_on_off_on_is_on() {
+    assert_eq!(
+        CoalesceWindow { window_ms: 200 }.coalesce(&[true, false, true], 9),
+        (true, 9)
+    );
+    assert_eq!(
+        CoalesceWindow { window_ms: 200 }.coalesce(&[true, false], 4),
+        (false, 4)
+    );
+}
+
+#[test]
+fn coalesce_empty_is_off() {
+    assert_eq!(
+        CoalesceWindow { window_ms: 200 }.coalesce(&[], 7),
+        (false, 7)
+    );
+}
+
+#[test]
+fn coalescer_waits_200ms() {
+    let mut c = Coalescer::new(200);
+    let g = c.push(true, 0);
+    assert_eq!(c.poll(199), None);
+    assert_eq!(c.poll(200), Some((true, g)));
+    assert_eq!(c.poll(500), None);
+}
+
+#[test]
+fn coalescer_burst_emits_once() {
+    let mut c = Coalescer::new(200);
+    c.push(true, 0);
+    c.push(false, 50);
+    let g = c.push(true, 150);
+    assert_eq!(c.poll(300), None);
+    assert_eq!(c.poll(350), Some((true, g)));
+    assert_eq!(g, 3);
+}
