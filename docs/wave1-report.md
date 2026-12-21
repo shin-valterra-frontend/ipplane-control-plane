@@ -109,3 +109,10 @@ SKIP — `cargo-llvm-cov` chưa cài trên máy. Để đo: `rustup component ad
 Hoãn (Minor, Wave 2): `threshold_pct = 0` luôn Escalate; `Coalescer` không phát nếu toggle liên tục < 200ms; lease không giới hạn `exp - now`; bản ghi cuối CRC đúng nhưng JSON hỏng → Corrupt (chưa ghi tài liệu).
 
 Sau sửa: 123 passed, 0 failed; `scripts/verify.sh` → `✅ ALL CHECKS PASSED`.
+
+## Phụ lục — Nợ kỹ thuật mang sang Wave 2
+
+- **Journal:** bản ghi cuối có CRC đúng nhưng JSON hỏng → `replay`/`open` trả `DomainError::Corrupt` (không coi là ghi dở, vì CRC khớp nghĩa là bytes đã ghi trọn vẹn nhưng nội dung sai). Bản ghi cuối có CRC sai → coi là ghi dở, bị cắt.
+- **Dep workspace chưa dùng (dọn đầu Wave 2):** `tokio`, `bytes`, `tracing-subscriber` — đang giữ vì bảng §3 bắt buộc, lint `unused_workspace_dependencies` tạm `allow` trong `Cargo.toml`.
+- **Bypass CIDR / cổng media** (`[bypass]` trong `policy.toml`) mới chỉ được nạp vào `Policy`, chưa có code nào áp dụng lên filter; cần nối vào WFP backend ở Wave 2.
+- Minor còn lại: `threshold_pct = 0` luôn Escalate; `Coalescer` không phát khi toggle liên tục < 200ms; lease chưa giới hạn `exp - now`.
