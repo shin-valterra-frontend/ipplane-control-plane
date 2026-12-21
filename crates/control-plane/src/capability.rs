@@ -44,6 +44,8 @@ pub enum LeaseError {
     Replay,
     #[error("too many live leases; refusing rather than forgetting a live nonce")]
     RingFull,
+    #[error("lease expiry is further away than the allowed TTL")]
+    TtlTooLong,
 }
 
 /// Issues leases signed with the control-plane key.
@@ -90,16 +92,24 @@ struct NonceRing {
 pub struct LeaseVerifier {
     key: VerifyingKey,
     clock: Arc<dyn Clock>,
+    max_ttl_ms: u64,
     ring: Mutex<NonceRing>,
 }
 
 impl LeaseVerifier {
-    /// Verifier remembering the last `ring_size` nonces (policy: 1000).
+    /// Verifier holding up to `ring_size` live nonces (policy: 1000) and accepting leases that
+    /// expire at most `max_ttl_ms` from now (policy: 3000).
     #[must_use]
-    pub fn new(key: VerifyingKey, clock: Arc<dyn Clock>, ring_size: usize) -> Self {
+    pub fn new(
+        key: VerifyingKey,
+        clock: Arc<dyn Clock>,
+        ring_size: usize,
+        max_ttl_ms: u64,
+    ) -> Self {
         Self {
             key,
             clock,
+            max_ttl_ms,
             ring: Mutex::new(NonceRing {
                 cap: ring_size.max(1),
                 order: VecDeque::new(),
@@ -113,13 +123,17 @@ impl LeaseVerifier {
     /// # Errors
     /// [`LeaseError::BadSignature`] if the signature does not cover the fields,
     /// [`LeaseError::Expired`] once `now >= exp_unix_ms`, [`LeaseError::Replay`] for a seen nonce,
-    /// [`LeaseError::RingFull`] when `ring_size` unexpired leases are already held.
+    /// [`LeaseError::RingFull`] when `ring_size` unexpired leases are already held,
+    /// [`LeaseError::TtlTooLong`] when `exp_unix_ms - now > max_ttl_ms`.
     pub fn verify(&self, lease: &CapabilityLease) -> Result<(), LeaseError> {
         let sig = Signature::from_slice(&lease.sig).map_err(|_| LeaseError::BadSignature)?;
         self.key
             .verify(&lease.signed_bytes(), &sig)
             .map_err(|_| LeaseError::BadSignature)?;
         let now = self.clock.now_unix_ms();
+        if lease.exp_unix_ms.saturating_sub(now) > self.max_ttl_ms {
+            return Err(LeaseError::TtlTooLong);
+        }
         if now >= lease.exp_unix_ms {
             return Err(LeaseError::Expired);
         }

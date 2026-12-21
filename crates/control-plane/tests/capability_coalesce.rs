@@ -14,7 +14,7 @@ fn pair(ring: usize) -> (LeaseIssuer, LeaseVerifier, ManualClock) {
     let vk = sk.verifying_key();
     (
         LeaseIssuer::new(sk, Arc::new(clock.clone()), 3_000),
-        LeaseVerifier::new(vk, Arc::new(clock.clone()), ring),
+        LeaseVerifier::new(vk, Arc::new(clock.clone()), ring, 3_000),
         clock,
     )
 }
@@ -118,4 +118,46 @@ fn coalescer_burst_emits_once() {
     assert_eq!(c.poll(300), None);
     assert_eq!(c.poll(350), Some((true, g)));
     assert_eq!(g, 3);
+}
+
+#[test]
+fn coalescer_flushes_continuous_burst_at_max_latency() {
+    let mut c = Coalescer::new(200);
+    let mut last = 0;
+    let mut emitted = None;
+    for t in (0..=2_000).step_by(100) {
+        last = c.push(t % 200 == 0, t);
+        if let Some(e) = c.poll(t) {
+            emitted = Some((t, e));
+            break;
+        }
+    }
+    let (at, (_, gen)) = emitted.expect("continuous toggling must still emit");
+    assert_eq!(at, 1_000);
+    assert_eq!(gen, last);
+}
+
+#[test]
+fn coalescer_default_max_latency_is_5x_window() {
+    assert_eq!(Coalescer::new(200).max_latency_ms(), 1_000);
+    assert_eq!(
+        Coalescer::new(200).with_max_latency(300).max_latency_ms(),
+        300
+    );
+}
+
+#[test]
+fn lease_with_far_future_exp_rejected() {
+    let clock = ManualClock::new(0);
+    let sk = SigningKey::generate(&mut OsRng);
+    let vk = sk.verifying_key();
+    let long = LeaseIssuer::new(sk, Arc::new(clock.clone()), 3_600_000).issue("a", "media", true);
+    let v = LeaseVerifier::new(vk, Arc::new(clock), 1000, 3_000);
+    assert_eq!(v.verify(&long), Err(LeaseError::TtlTooLong));
+}
+
+#[test]
+fn lease_at_exact_max_ttl_ok() {
+    let (i, v, _c) = pair(1000);
+    assert_eq!(v.verify(&i.issue("a", "media", true)), Ok(()));
 }
