@@ -29,13 +29,26 @@ impl WfpLayer {
     }
 }
 
+/// Which end of the connection a port condition looks at.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PortSide {
+    /// Peer's port: outbound connections to a media server (connect layer).
+    Remote,
+    /// Our port: inbound connections to a local media listener (accept layer).
+    Local,
+}
+
 /// What a filter matches.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WfpMatch {
     /// Remote IPv4 address under a mask (host byte order).
     RemoteV4 { addr: u32, mask: u32 },
-    /// IP protocol number (6 = TCP, 17 = UDP) and remote port.
-    ProtoPort { proto: u8, port: u16 },
+    /// IP protocol number (6 = TCP, 17 = UDP) and a port on the given side.
+    ProtoPort {
+        proto: u8,
+        port: u16,
+        side: PortSide,
+    },
 }
 
 /// One PERMIT filter to install. Pure data: built and tested on every platform.
@@ -86,24 +99,43 @@ pub fn filter_specs(bypass: &BypassSet) -> Vec<WfpFilterSpec> {
     for &port in bypass.media_udp_ports() {
         rules.push((
             media.tag(&format!("udp-{port}")),
-            WfpMatch::ProtoPort { proto: 17, port },
+            WfpMatch::ProtoPort {
+                proto: 17,
+                port,
+                side: PortSide::Remote,
+            },
             weight_of(media),
         ));
     }
     for &port in bypass.media_tcp_ports() {
         rules.push((
             media.tag(&format!("tcp-{port}")),
-            WfpMatch::ProtoPort { proto: 6, port },
+            WfpMatch::ProtoPort {
+                proto: 6,
+                port,
+                side: PortSide::Remote,
+            },
             weight_of(media),
         ));
     }
     let mut out = Vec::with_capacity(rules.len() * 2);
     for layer in [WfpLayer::AuthConnectV4, WfpLayer::AuthRecvAcceptV4] {
         for (tag, matcher, weight) in &rules {
+            // Inbound media arrives on our listening port, so the accept layer matches the local port.
+            let matcher = match (*matcher, layer) {
+                (WfpMatch::ProtoPort { proto, port, .. }, WfpLayer::AuthRecvAcceptV4) => {
+                    WfpMatch::ProtoPort {
+                        proto,
+                        port,
+                        side: PortSide::Local,
+                    }
+                }
+                (m, _) => m,
+            };
             out.push(WfpFilterSpec {
                 name: format!("{tag}@{}", layer.suffix()),
                 layer,
-                matcher: *matcher,
+                matcher,
                 weight: *weight,
             });
         }
@@ -152,33 +184,44 @@ mod sys {
         FwpmEngineClose0, FwpmEngineOpen0, FwpmFilterAdd0, FwpmFilterCreateEnumHandle0,
         FwpmFilterDeleteById0, FwpmFilterDestroyEnumHandle0, FwpmFilterEnum0, FwpmFreeMemory0,
         FwpmSubLayerAdd0, FwpmSubLayerDeleteByKey0, FwpmTransactionAbort0, FwpmTransactionBegin0,
-        FwpmTransactionCommit0, FWPM_ACTION0, FWPM_CONDITION_IP_PROTOCOL,
-        FWPM_CONDITION_IP_REMOTE_ADDRESS, FWPM_CONDITION_IP_REMOTE_PORT, FWPM_DISPLAY_DATA0,
-        FWPM_FILTER0, FWPM_FILTER_CONDITION0, FWPM_LAYER_ALE_AUTH_CONNECT_V4,
-        FWPM_LAYER_ALE_AUTH_RECV_ACCEPT_V4, FWPM_SESSION0, FWPM_SESSION_FLAG_DYNAMIC,
-        FWPM_SUBLAYER0, FWP_ACTION_PERMIT, FWP_CONDITION_VALUE0, FWP_CONDITION_VALUE0_0,
-        FWP_MATCH_EQUAL, FWP_UINT16, FWP_UINT8, FWP_V4_ADDR_AND_MASK, FWP_V4_ADDR_MASK, FWP_VALUE0,
-        FWP_VALUE0_0,
+        FwpmTransactionCommit0, FWPM_ACTION0, FWPM_CONDITION_IP_LOCAL_PORT,
+        FWPM_CONDITION_IP_PROTOCOL, FWPM_CONDITION_IP_REMOTE_ADDRESS,
+        FWPM_CONDITION_IP_REMOTE_PORT, FWPM_DISPLAY_DATA0, FWPM_FILTER0, FWPM_FILTER_CONDITION0,
+        FWPM_LAYER_ALE_AUTH_CONNECT_V4, FWPM_LAYER_ALE_AUTH_RECV_ACCEPT_V4, FWPM_SESSION0,
+        FWPM_SESSION_FLAG_DYNAMIC, FWPM_SUBLAYER0, FWP_ACTION_PERMIT, FWP_CONDITION_VALUE0,
+        FWP_CONDITION_VALUE0_0, FWP_MATCH_EQUAL, FWP_UINT16, FWP_UINT8, FWP_V4_ADDR_AND_MASK,
+        FWP_V4_ADDR_MASK, FWP_VALUE0, FWP_VALUE0_0,
     };
     use windows::Win32::System::Rpc::RPC_C_AUTHN_WINNT;
 
-    use super::{rules_from_names, WfpFilterSpec, WfpLayer, WfpMatch, IPPLANE_SUBLAYER_GUID};
+    use super::{
+        rules_from_names, PortSide, WfpFilterSpec, WfpLayer, WfpMatch, IPPLANE_SUBLAYER_GUID,
+    };
     use crate::PlatformBackend;
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     const FWP_E_ALREADY_EXISTS: u32 = 0x8032_0009;
     const FWP_E_NOT_FOUND: u32 = 0x8032_0008;
     const FWP_E_SUBLAYER_NOT_FOUND: u32 = 0x8032_0007;
 
-    /// A failed WFP call and its Win32/WFP error code.
+    /// A failed WFP call (with its Win32/WFP error code) or a refused operation (`code == 0`).
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub struct WfpError {
         pub op: &'static str,
         pub code: u32,
     }
 
+    fn refused(op: &'static str) -> WfpError {
+        WfpError { op, code: 0 }
+    }
+
     impl std::fmt::Display for WfpError {
         fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-            write!(f, "{} failed: 0x{:08X}", self.op, self.code)
+            if self.code == 0 {
+                write!(f, "{} refused", self.op)
+            } else {
+                write!(f, "{} failed: 0x{:08X}", self.op, self.code)
+            }
         }
     }
 
@@ -201,15 +244,18 @@ mod sys {
     }
 
     /// Open handle to the WFP engine; closing it (on drop) ends the session.
+    ///
+    /// Deliberately `Send` but not `Sync`: concurrent transactions on one session would
+    /// interleave, so shared use must go through a `Mutex` (as [`WfpBackend`] does).
     pub struct WfpEngine {
         handle: HANDLE,
+        dynamic: bool,
+        installed: AtomicBool,
     }
 
-    // SAFETY: a WFP engine handle is a process-wide RPC binding that Microsoft documents as usable
-    // from any thread; `WfpEngine` never exposes it and callers serialise use through a `Mutex`.
+    // SAFETY: a WFP engine handle is a process-wide RPC binding usable from any thread; moving the
+    // owner to another thread is fine. Not `Sync`, so no two threads use it at once.
     unsafe impl Send for WfpEngine {}
-    // SAFETY: see `Send` above; `&WfpEngine` methods only pass the handle by value to WFP calls.
-    unsafe impl Sync for WfpEngine {}
 
     impl WfpEngine {
         fn open(flags: u32) -> Result<Self, WfpError> {
@@ -235,7 +281,11 @@ mod sys {
                 )
             };
             check("FwpmEngineOpen0", code)?;
-            Ok(Self { handle })
+            Ok(Self {
+                handle,
+                dynamic: flags & FWPM_SESSION_FLAG_DYNAMIC != 0,
+                installed: AtomicBool::new(false),
+            })
         }
 
         /// Open a dynamic session: every object it creates is deleted when it closes or the
@@ -255,11 +305,28 @@ mod sys {
             Self::open(0)
         }
 
-        /// Install `specs` as PERMIT filters in the IppLane sublayer, atomically.
+        /// Install `specs` as PERMIT filters in a new IppLane sublayer, atomically. Allowed once
+        /// per session, only on a dynamic session, and only while no other session owns the
+        /// IppLane sublayer, so filters can never outlive their owner or be duplicated.
         ///
         /// # Errors
-        /// [`WfpError`] from any WFP call; the transaction is aborted so nothing is left behind.
+        /// [`WfpError`] (refused) on a static session, on a second call, or when another session
+        /// owns the sublayer; otherwise any WFP failure, after which the transaction is aborted.
         pub fn install(&self, specs: &[WfpFilterSpec]) -> Result<Vec<u64>, WfpError> {
+            if !self.dynamic {
+                return Err(refused("install on a static session"));
+            }
+            if self.installed.swap(true, Ordering::SeqCst) {
+                return Err(refused("second install on the same session"));
+            }
+            let r = self.install_txn(specs);
+            if r.is_err() {
+                self.installed.store(false, Ordering::SeqCst);
+            }
+            r
+        }
+
+        fn install_txn(&self, specs: &[WfpFilterSpec]) -> Result<Vec<u64>, WfpError> {
             // SAFETY: valid engine handle owned by `self`.
             check("FwpmTransactionBegin0", unsafe {
                 FwpmTransactionBegin0(self.handle, 0)
@@ -294,9 +361,12 @@ mod sys {
             };
             // SAFETY: `sublayer` and its name buffer outlive the call; no security descriptor.
             let code = unsafe { FwpmSubLayerAdd0(self.handle, &sublayer, None) };
-            if code != FWP_E_ALREADY_EXISTS {
-                check("FwpmSubLayerAdd0", code)?;
+            if code == FWP_E_ALREADY_EXISTS {
+                return Err(refused(
+                    "install while another session owns the IppLane sublayer",
+                ));
             }
+            check("FwpmSubLayerAdd0", code)?;
             specs.iter().map(|s| self.add_filter(s)).collect()
         }
 
@@ -319,7 +389,7 @@ mod sys {
                         },
                     }]
                 }
-                WfpMatch::ProtoPort { proto, port } => vec![
+                WfpMatch::ProtoPort { proto, port, side } => vec![
                     FWPM_FILTER_CONDITION0 {
                         fieldKey: FWPM_CONDITION_IP_PROTOCOL,
                         matchType: FWP_MATCH_EQUAL,
@@ -329,7 +399,10 @@ mod sys {
                         },
                     },
                     FWPM_FILTER_CONDITION0 {
-                        fieldKey: FWPM_CONDITION_IP_REMOTE_PORT,
+                        fieldKey: match side {
+                            PortSide::Remote => FWPM_CONDITION_IP_REMOTE_PORT,
+                            PortSide::Local => FWPM_CONDITION_IP_LOCAL_PORT,
+                        },
                         matchType: FWP_MATCH_EQUAL,
                         conditionValue: FWP_CONDITION_VALUE0 {
                             r#type: FWP_UINT16,
@@ -352,7 +425,7 @@ mod sys {
                     r#type: FWP_UINT8,
                     Anonymous: FWP_VALUE0_0 { uint8: spec.weight },
                 },
-                numFilterConditions: u32::try_from(conds.len()).unwrap_or(0),
+                numFilterConditions: u32::try_from(conds.len()).expect("1 or 2 conditions"),
                 filterCondition: conds.as_mut_ptr(),
                 action: FWPM_ACTION0 {
                     r#type: FWP_ACTION_PERMIT,
@@ -421,12 +494,35 @@ mod sys {
         /// # Errors
         /// [`WfpError`] if enumeration or deletion fails.
         pub fn remove_all_ipplane(&self) -> Result<usize, WfpError> {
+            // SAFETY: valid engine handle owned by `self`.
+            check("FwpmTransactionBegin0", unsafe {
+                FwpmTransactionBegin0(self.handle, 0)
+            })?;
+            match self.remove_all_txn() {
+                Ok(n) => {
+                    // SAFETY: valid engine handle with an open transaction.
+                    check("FwpmTransactionCommit0", unsafe {
+                        FwpmTransactionCommit0(self.handle)
+                    })?;
+                    Ok(n)
+                }
+                Err(e) => {
+                    // SAFETY: valid engine handle with an open transaction; the original error wins.
+                    let _ = unsafe { FwpmTransactionAbort0(self.handle) };
+                    Err(e)
+                }
+            }
+        }
+
+        fn remove_all_txn(&self) -> Result<usize, WfpError> {
             let filters = self.list_ipplane_filters()?;
+            let mut removed = 0;
             for (id, _) in &filters {
                 // SAFETY: valid engine handle; `id` came from enumeration.
                 let code = unsafe { FwpmFilterDeleteById0(self.handle, *id) };
                 if code != FWP_E_NOT_FOUND {
                     check("FwpmFilterDeleteById0", code)?;
+                    removed += 1;
                 }
             }
             let key = sublayer_key();
@@ -435,7 +531,7 @@ mod sys {
             if code != FWP_E_SUBLAYER_NOT_FOUND {
                 check("FwpmSubLayerDeleteByKey0", code)?;
             }
-            Ok(filters.len())
+            Ok(removed)
         }
     }
 
@@ -562,7 +658,8 @@ mod tests {
             udp.matcher,
             WfpMatch::ProtoPort {
                 proto: 17,
-                port: 9000
+                port: 9000,
+                side: PortSide::Remote
             }
         );
         let tcp = specs
@@ -573,7 +670,8 @@ mod tests {
             tcp.matcher,
             WfpMatch::ProtoPort {
                 proto: 6,
-                port: 1935
+                port: 1935,
+                side: PortSide::Local
             }
         );
     }

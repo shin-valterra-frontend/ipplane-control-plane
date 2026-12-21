@@ -93,4 +93,40 @@ mod smoke {
         assert_eq!(engine.remove_all_ipplane().unwrap(), specs.len());
         assert!(engine.list_ipplane_filters().unwrap().is_empty());
     }
+
+    #[test]
+    fn static_session_cannot_install() {
+        if !enabled() {
+            return;
+        }
+        let _g = SERIAL
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let engine = WfpEngine::open_static().unwrap();
+        assert!(engine.install(&filter_specs(&bypass())).is_err());
+        assert!(engine.list_ipplane_filters().unwrap().is_empty());
+    }
+
+    #[test]
+    fn second_install_refused_while_sublayer_owned() {
+        if !enabled() {
+            return;
+        }
+        let _g = SERIAL
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let specs = filter_specs(&bypass());
+        let first = WfpEngine::open_dynamic().unwrap();
+        first.install(&specs).unwrap();
+        assert!(
+            first.install(&specs).is_err(),
+            "same session must not install twice"
+        );
+        let second = WfpEngine::open_dynamic().unwrap();
+        assert!(
+            second.install(&specs).is_err(),
+            "another session must not join the sublayer"
+        );
+        assert_eq!(first.list_ipplane_filters().unwrap().len(), specs.len());
+    }
 }

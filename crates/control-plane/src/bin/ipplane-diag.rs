@@ -1,8 +1,9 @@
 //! `ipplane-diag` (Wave 1.1): read-only diagnostic. Loads `policy.toml` and `docs/accounts.yaml`,
 //! runs the tag sweep against the backend, and prints the guards in force.
 //!
-//! Usage: `ipplane-diag [REPO_ROOT]` (default `.`), or `ipplane-diag --wfp-cleanup` (Windows,
-//! elevated) to delete any IppLane WFP filters left behind.
+//! Usage: `ipplane-diag [REPO_ROOT]` (default `.`), or `ipplane-diag --wfp-cleanup --force`
+//! (Windows, elevated) to delete any IppLane WFP filters left behind. `--force` is required
+//! because cleanup also removes filters of a running IppLane instance.
 
 #![forbid(unsafe_code)]
 
@@ -69,19 +70,27 @@ fn run(root: &Path) -> Result<String, String> {
 #[derive(Debug, PartialEq, Eq)]
 enum Mode {
     Report(String),
-    WfpCleanup,
+    WfpCleanup { force: bool },
 }
 
 fn parse_args(args: &[String]) -> Mode {
     match args.first().map(String::as_str) {
-        Some("--wfp-cleanup") => Mode::WfpCleanup,
+        Some("--wfp-cleanup") => Mode::WfpCleanup {
+            force: args.iter().any(|a| a == "--force"),
+        },
         Some(root) => Mode::Report(root.to_owned()),
         None => Mode::Report(".".into()),
     }
 }
 
+const CLEANUP_NEEDS_FORCE: &str = "--wfp-cleanup also removes the filters of a running IppLane \
+     instance; stop IppLane first, then re-run with --wfp-cleanup --force";
+
 #[cfg(windows)]
-fn wfp_cleanup() -> Result<String, String> {
+fn wfp_cleanup(force: bool) -> Result<String, String> {
+    if !force {
+        return Err(CLEANUP_NEEDS_FORCE.into());
+    }
     let engine = ipplane_platform::win::wfp::WfpEngine::open_static().map_err(|e| e.to_string())?;
     let n = engine.remove_all_ipplane().map_err(|e| e.to_string())?;
     Ok(format!(
@@ -90,7 +99,10 @@ fn wfp_cleanup() -> Result<String, String> {
 }
 
 #[cfg(not(windows))]
-fn wfp_cleanup() -> Result<String, String> {
+fn wfp_cleanup(force: bool) -> Result<String, String> {
+    if !force {
+        return Err(CLEANUP_NEEDS_FORCE.into());
+    }
     Err("--wfp-cleanup is only available on Windows".into())
 }
 
@@ -98,7 +110,7 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let result = match parse_args(&args) {
         Mode::Report(root) => run(Path::new(&root)),
-        Mode::WfpCleanup => wfp_cleanup(),
+        Mode::WfpCleanup { force } => wfp_cleanup(force),
     };
     match result {
         Ok(report) => print!("{report}"),
@@ -182,6 +194,19 @@ mod tests {
 
     #[test]
     fn args_wfp_cleanup_flag() {
-        assert_eq!(parse_args(&["--wfp-cleanup".into()]), Mode::WfpCleanup);
+        assert_eq!(
+            parse_args(&["--wfp-cleanup".into()]),
+            Mode::WfpCleanup { force: false }
+        );
+        assert_eq!(
+            parse_args(&["--wfp-cleanup".into(), "--force".into()]),
+            Mode::WfpCleanup { force: true }
+        );
+    }
+
+    #[test]
+    fn wfp_cleanup_without_force_refuses() {
+        let e = wfp_cleanup(false).unwrap_err();
+        assert!(e.contains("--force"), "{e}");
     }
 }
