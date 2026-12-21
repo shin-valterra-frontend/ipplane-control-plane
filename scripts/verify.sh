@@ -18,8 +18,9 @@ RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
 
 echo "=== [6/7] F1 DAG invariant ==="
 cargo metadata --no-deps --format-version 1 >/dev/null
-! cargo tree -p ipplane-domain 2>/dev/null | grep -qE "ipplane-(platform|ui|control-plane|proxy-adapters)" || { echo "FAIL: domain DAG violation"; exit 1; }
-! cargo tree -p ipplane-ui     2>/dev/null | grep -qE "ipplane-(domain|platform|proxy-adapters)" || { echo "FAIL: ui DAG violation"; exit 1; }
+# Match package names at line start only: the checkout path itself may contain "ipplane-control-plane".
+! cargo tree -p ipplane-domain --prefix none 2>/dev/null | grep -qE "^ipplane-(platform|ui|control-plane|proxy-adapters) " || { echo "FAIL: domain DAG violation"; exit 1; }
+! cargo tree -p ipplane-ui     --prefix none 2>/dev/null | grep -qE "^ipplane-(domain|platform|proxy-adapters) " || { echo "FAIL: ui DAG violation"; exit 1; }
 
 echo "=== [7/7] forbid(unsafe_code) in pure crates ==="
 for c in domain control-plane ui proxy-adapters; do
