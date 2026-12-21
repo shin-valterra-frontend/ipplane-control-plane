@@ -1,0 +1,5 @@
+/target
+*.swp
+.env
+*.wal.tmp
+/.superpowers/

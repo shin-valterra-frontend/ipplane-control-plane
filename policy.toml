@@ -1,0 +1,23 @@
+[canary]
+hits_1_brake = 0.7
+hits_1_window_secs = 30
+hits_2_brake = 0.5
+hits_2_window_secs = 60
+hits_3_brake = 0.3
+hits_3_window_secs = 120
+recovery_step = 0.1
+recovery_interval_secs = 60
+
+[blast]
+threshold_pct = 10
+window_secs = 3600
+
+[capability]
+lease_ttl_secs = 3
+coalesce_window_ms = 200
+nonce_ring_size = 1000
+
+[bypass]
+cidrs = ["100.64.0.0/10", "192.168.0.0/16", "10.0.0.0/8"]
+media_udp_ports = [9000]
+media_tcp_ports = [1935]

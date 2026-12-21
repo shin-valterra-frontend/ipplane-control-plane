@@ -1,0 +1,11 @@
+[package]
+name = "ipplane-proxy-adapters"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+ipplane-domain.workspace = true
+hmac.workspace           = true
+sha2.workspace           = true
+hex.workspace            = true

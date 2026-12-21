@@ -1,0 +1,17 @@
+[package]
+name = "ipplane-control-plane"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+ipplane-domain.workspace = true
+ed25519-dalek.workspace  = true
+rand_core.workspace      = true
+serde.workspace          = true
+thiserror.workspace      = true
+parking_lot.workspace    = true
+
+[dev-dependencies]
+toml.workspace     = true
+proptest.workspace = true

@@ -1,0 +1,22 @@
+[package]
+name = "ipplane-domain"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+serde.workspace       = true
+serde_json.workspace  = true
+serde_yaml.workspace  = true
+sha2.workspace        = true
+crc32fast.workspace   = true
+uuid.workspace        = true
+thiserror.workspace   = true
+tracing.workspace     = true
+regex.workspace       = true
+hex.workspace         = true
+
+[dev-dependencies]
+toml.workspace     = true
+proptest.workspace = true
+tempfile.workspace = true

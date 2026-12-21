@@ -1,0 +1,9 @@
+#![forbid(unsafe_code)]
+#![warn(clippy::missing_errors_doc)]
+//! `ipplane-control-plane`: intent, reconciler skeleton, capability lease and coalescing.
+
+pub mod capability;
+pub mod coalesce;
+pub mod intent;
+pub mod policy;
+pub mod reconciler;
