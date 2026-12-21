@@ -400,7 +400,6 @@ version = "0.1.0"
 dependencies = [
  "ipplane-domain",
  "parking_lot",
- "sha2",
 ]
 
 [[package]]
