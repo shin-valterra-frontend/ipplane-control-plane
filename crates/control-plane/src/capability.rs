@@ -42,6 +42,8 @@ pub enum LeaseError {
     Expired,
     #[error("lease nonce replayed")]
     Replay,
+    #[error("too many live leases; refusing rather than forgetting a live nonce")]
+    RingFull,
 }
 
 /// Issues leases signed with the control-plane key.
@@ -76,9 +78,11 @@ impl LeaseIssuer {
     }
 }
 
+/// Nonces of leases that have not expired yet. Entries leave only by expiry, never by count,
+/// so a live nonce can never be replayed; when full of live nonces, verification fails closed.
 struct NonceRing {
     cap: usize,
-    order: VecDeque<[u8; 16]>,
+    order: VecDeque<([u8; 16], u64)>,
     seen: HashSet<[u8; 16]>,
 }
 
@@ -108,25 +112,35 @@ impl LeaseVerifier {
     ///
     /// # Errors
     /// [`LeaseError::BadSignature`] if the signature does not cover the fields,
-    /// [`LeaseError::Expired`] once `now >= exp_unix_ms`, [`LeaseError::Replay`] for a seen nonce.
+    /// [`LeaseError::Expired`] once `now >= exp_unix_ms`, [`LeaseError::Replay`] for a seen nonce,
+    /// [`LeaseError::RingFull`] when `ring_size` unexpired leases are already held.
     pub fn verify(&self, lease: &CapabilityLease) -> Result<(), LeaseError> {
         let sig = Signature::from_slice(&lease.sig).map_err(|_| LeaseError::BadSignature)?;
         self.key
             .verify(&lease.signed_bytes(), &sig)
             .map_err(|_| LeaseError::BadSignature)?;
-        if self.clock.now_unix_ms() >= lease.exp_unix_ms {
+        let now = self.clock.now_unix_ms();
+        if now >= lease.exp_unix_ms {
             return Err(LeaseError::Expired);
         }
         let mut ring = self.ring.lock();
-        if !ring.seen.insert(lease.nonce) {
-            return Err(LeaseError::Replay);
-        }
-        ring.order.push_back(lease.nonce);
-        while ring.order.len() > ring.cap {
-            if let Some(old) = ring.order.pop_front() {
+        while ring.order.front().is_some_and(|&(_, exp)| exp <= now) {
+            if let Some((old, _)) = ring.order.pop_front() {
                 ring.seen.remove(&old);
             }
         }
+        if ring.seen.contains(&lease.nonce) {
+            return Err(LeaseError::Replay);
+        }
+        if ring.order.len() >= ring.cap {
+            return Err(LeaseError::RingFull);
+        }
+        ring.seen.insert(lease.nonce);
+        // Keep the queue ordered by expiry so purging from the front is exact.
+        let pos = ring
+            .order
+            .partition_point(|&(_, exp)| exp <= lease.exp_unix_ms);
+        ring.order.insert(pos, (lease.nonce, lease.exp_unix_ms));
         Ok(())
     }
 }

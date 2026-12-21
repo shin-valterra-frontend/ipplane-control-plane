@@ -1,5 +1,6 @@
 //! Session lifecycle (8 states, D-003).
 
+use crate::accounts_loader::Account;
 use crate::error::Signal;
 
 /// Lifecycle state of one account session.
@@ -26,6 +27,16 @@ pub fn next_state(cur: SessionState, signal: &Signal) -> SessionState {
             S::Quarantined
         }
         _ => cur,
+    }
+}
+
+/// [`next_state`] with account context. F4: an `IMMUTABLE_ISLAND` account never fails over
+/// (failover would move its egress); it is quarantined in place instead.
+#[must_use]
+pub fn next_state_for(account: &Account, cur: SessionState, signal: &Signal) -> SessionState {
+    match next_state(cur, signal) {
+        SessionState::Failover if account.locked_region => SessionState::Quarantined,
+        s => s,
     }
 }
 

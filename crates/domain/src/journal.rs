@@ -26,11 +26,30 @@ pub struct Journal {
 const HEADER: usize = 8;
 
 impl Journal {
-    /// Open (or create) a journal for appending.
+    /// Open (or create) a journal for appending. A torn tail left by a crash is cut off first
+    /// so new records start on a record boundary; mid-file corruption is refused, never truncated.
     ///
     /// # Errors
-    /// Returns [`DomainError::Io`] if the file cannot be opened.
+    /// Returns [`DomainError::Io`] if the file cannot be opened or repaired, and
+    /// [`DomainError::Corrupt`] if a damaged record is followed by more data.
     pub fn open(path: &Path) -> Result<Self, DomainError> {
+        match std::fs::read(path) {
+            Ok(bytes) => {
+                let (_, valid_end) = scan(&bytes)?;
+                if valid_end < bytes.len() {
+                    tracing::warn!(
+                        valid_end,
+                        len = bytes.len(),
+                        "journal: truncating torn tail"
+                    );
+                    let f = OpenOptions::new().write(true).open(path)?;
+                    f.set_len(valid_end as u64)?;
+                    f.sync_all()?;
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.into()),
+        }
         let file = OpenOptions::new().create(true).append(true).open(path)?;
         Ok(Self {
             path: path.to_path_buf(),
@@ -83,35 +102,42 @@ impl Journal {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
             Err(e) => return Err(e.into()),
         }
-        let mut out = Vec::new();
-        let mut off = 0usize;
-        while off < bytes.len() {
-            if bytes.len() - off < HEADER {
-                tracing::warn!(offset = off, "journal: ignoring torn header at tail");
-                break;
-            }
-            let len = u32::from_le_bytes(bytes[off..off + 4].try_into().expect("4 bytes")) as usize;
-            let crc = u32::from_le_bytes(bytes[off + 4..off + 8].try_into().expect("4 bytes"));
-            let end = off + HEADER + len;
-            if end > bytes.len() {
-                tracing::warn!(offset = off, "journal: ignoring torn record at tail");
-                break;
-            }
-            let body = &bytes[off + HEADER..end];
-            let mut h = crc32fast::Hasher::new();
-            h.update(body);
-            let corrupt = DomainError::Corrupt { offset: off as u64 };
-            if h.finalize() != crc {
-                if end == bytes.len() {
-                    break; // damaged final record = torn write
-                }
-                return Err(corrupt);
-            }
-            out.push(serde_json::from_slice(body).map_err(|_| corrupt)?);
-            off = end;
-        }
-        Ok(out)
+        scan(&bytes).map(|(entries, _)| entries)
     }
+}
+
+/// Parse records; returns them plus the byte offset where valid data ends.
+/// A torn or CRC-bad *final* record ends the scan (crash mid-append); a CRC-bad record
+/// followed by more data, or a CRC-valid record that is not valid JSON, is corruption.
+fn scan(bytes: &[u8]) -> Result<(Vec<JournalEntry>, usize), DomainError> {
+    let mut out = Vec::new();
+    let mut off = 0usize;
+    while off < bytes.len() {
+        if bytes.len() - off < HEADER {
+            tracing::warn!(offset = off, "journal: torn header at tail");
+            break;
+        }
+        let len = u32::from_le_bytes(bytes[off..off + 4].try_into().expect("4 bytes")) as usize;
+        let crc = u32::from_le_bytes(bytes[off + 4..off + 8].try_into().expect("4 bytes"));
+        let end = off + HEADER + len;
+        if end > bytes.len() {
+            tracing::warn!(offset = off, "journal: torn record at tail");
+            break;
+        }
+        let body = &bytes[off + HEADER..end];
+        let mut h = crc32fast::Hasher::new();
+        h.update(body);
+        let corrupt = DomainError::Corrupt { offset: off as u64 };
+        if h.finalize() != crc {
+            if end == bytes.len() {
+                break;
+            }
+            return Err(corrupt);
+        }
+        out.push(serde_json::from_slice(body).map_err(|_| corrupt)?);
+        off = end;
+    }
+    Ok((out, off))
 }
 
 /// Order entries for rollback: newest first (never forward order).
@@ -221,5 +247,57 @@ mod tests {
     fn replay_missing_file_is_empty() {
         let (_d, p) = tmp();
         assert!(Journal::replay(&p).unwrap().is_empty());
+    }
+
+    #[test]
+    fn append_after_torn_tail_survives_replay() {
+        let (_d, p) = tmp();
+        let mut j = Journal::open(&p).unwrap();
+        for i in 0..3 {
+            j.append("x", json!(i)).unwrap();
+        }
+        drop(j);
+        let len = std::fs::metadata(&p).unwrap().len();
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&p)
+            .unwrap()
+            .set_len(len - 3)
+            .unwrap();
+        Journal::open(&p)
+            .unwrap()
+            .append("after", json!("a-much-longer-payload-than-before-xxxxxxxx"))
+            .unwrap();
+        Journal::open(&p)
+            .unwrap()
+            .append("short", json!(1))
+            .unwrap();
+        let kinds: Vec<_> = Journal::replay(&p)
+            .unwrap()
+            .into_iter()
+            .map(|e| e.kind)
+            .collect();
+        assert_eq!(kinds, vec!["x", "x", "after", "short"]);
+    }
+
+    #[test]
+    fn open_refuses_mid_file_corruption() {
+        let (_d, p) = tmp();
+        let mut j = Journal::open(&p).unwrap();
+        j.append("x", json!("aaaa")).unwrap();
+        j.append("x", json!("bbbb")).unwrap();
+        drop(j);
+        let mut bytes = std::fs::read(&p).unwrap();
+        bytes[10] ^= 0xFF;
+        std::fs::write(&p, &bytes).unwrap();
+        assert!(matches!(
+            Journal::open(&p),
+            Err(DomainError::Corrupt { offset: 0 })
+        ));
+        assert_eq!(
+            std::fs::read(&p).unwrap(),
+            bytes,
+            "open must not truncate real data"
+        );
     }
 }

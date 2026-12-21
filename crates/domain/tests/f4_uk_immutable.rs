@@ -2,9 +2,11 @@
 
 use ipplane_domain::accounts_loader::{parse_accounts, Account, AccountId, Asn, Region};
 use ipplane_domain::error::FlipError;
+use ipplane_domain::error::{NetFailKind, Signal};
 use ipplane_domain::lease::{
     ensure_demotable, ensure_flip_allowed, ensure_flippable, ensure_prewarmable,
 };
+use ipplane_domain::session_state::{next_state_for, SessionState};
 use proptest::prelude::*;
 
 fn accounts() -> Vec<Account> {
@@ -72,6 +74,23 @@ fn same_asn_rejected() {
     let a = acc("a", Region::Sg, false, 4660);
     let b = acc("b", Region::Sg, false, 4660);
     assert_eq!(ensure_flip_allowed(&a, &b), Err(FlipError::SameAsn));
+}
+
+#[test]
+fn uk_netfail_never_failover() {
+    let uk = &accounts()[0];
+    let s = Signal::NetFail {
+        kind: NetFailKind::Unreachable,
+    };
+    assert_eq!(
+        next_state_for(uk, SessionState::Active, &s),
+        SessionState::Quarantined
+    );
+    let us = &accounts()[1];
+    assert_eq!(
+        next_state_for(us, SessionState::Active, &s),
+        SessionState::Failover
+    );
 }
 
 proptest! {

@@ -60,11 +60,24 @@ fn evicted_nonce_still_expired() {
     let (i, v, c) = pair(2);
     let old = i.issue("a", "media", true);
     assert_eq!(v.verify(&old), Ok(()));
+    c.advance(3_000);
     for _ in 0..2 {
         assert_eq!(v.verify(&i.issue("a", "media", true)), Ok(()));
     }
-    c.advance(3_000);
     assert_eq!(v.verify(&old), Err(LeaseError::Expired));
+}
+
+#[test]
+fn burst_cannot_evict_live_nonce() {
+    let (i, v, _c) = pair(2);
+    let first = i.issue("a", "media", true);
+    assert_eq!(v.verify(&first), Ok(()));
+    assert_eq!(v.verify(&i.issue("a", "media", true)), Ok(()));
+    assert_eq!(
+        v.verify(&i.issue("a", "media", true)),
+        Err(LeaseError::RingFull)
+    );
+    assert_eq!(v.verify(&first), Err(LeaseError::Replay));
 }
 
 #[test]

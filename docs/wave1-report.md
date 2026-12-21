@@ -96,3 +96,16 @@ SKIP — `cargo-llvm-cov` chưa cài trên máy. Để đo: `rustup component ad
 - Thêm `crates/control-plane/src/bin/ipplane-diag.rs`: đọc `policy.toml` + `docs/accounts.yaml`, chạy `sweep_by_tag`, in guard đang có hiệu lực. Chạy: `cargo run -p ipplane-control-plane --bin ipplane-diag -- .`
 - Sau Wave 1.1, cây `.rs` = 36 file của §4 + đúng 1 file bổ sung này; `rs_tree_matches_f1` đã cập nhật danh sách. AC-4 của Wave 1 (đo ở commit `a5149f2`) vẫn khớp 100%.
 - Test: 116 passed (thêm 5 test của CLI), `scripts/verify.sh` → `✅ ALL CHECKS PASSED`.
+
+## Phụ lục — Review toàn nhánh (reviewer độc lập) và bản sửa
+
+| Mức | Phát hiện | Sửa | Test hồi quy |
+|---|---|---|---|
+| Critical | Sau crash, append tiếp sau đuôi ghi dở làm replay lỗi/hụt bản ghi | `Journal::open` cắt đuôi ghi dở về ranh giới bản ghi; corruption giữa file thì từ chối, không cắt | `append_after_torn_tail_survives_replay`, `open_refuses_mid_file_corruption` |
+| Important | Nonce bị đẩy khỏi ring theo số lượng có thể replay trong TTL | Ring chỉ loại nonce đã hết hạn; đầy nonce còn sống → `LeaseError::RingFull` (fail closed) | `burst_cannot_evict_live_nonce` |
+| Important | UI có thể nháy PENDING < 200ms hoặc nháy trạng thái bị thay thế | PENDING giữ ≥ 200ms khi đã hiện; xác nhận của toggle cũ không được hiển thị | `pending_held_at_least_200ms`, `fast_confirm_never_shows_pending`, `superseded_confirmation_not_flashed` |
+| Important | TK UK khoá vùng vào `Failover` khi NetFail | `next_state_for(account, ..)`: TK `locked_region` → `Quarantined`, không failover | `uk_netfail_never_failover` |
+
+Hoãn (Minor, Wave 2): `threshold_pct = 0` luôn Escalate; `Coalescer` không phát nếu toggle liên tục < 200ms; lease không giới hạn `exp - now`; bản ghi cuối CRC đúng nhưng JSON hỏng → Corrupt (chưa ghi tài liệu).
+
+Sau sửa: 123 passed, 0 failed; `scripts/verify.sh` → `✅ ALL CHECKS PASSED`.
