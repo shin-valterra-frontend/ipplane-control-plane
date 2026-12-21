@@ -1,7 +1,8 @@
 //! `ipplane-diag` (Wave 1.1): read-only diagnostic. Loads `policy.toml` and `docs/accounts.yaml`,
 //! runs the tag sweep against the backend, and prints the guards in force.
 //!
-//! Usage: `ipplane-diag [REPO_ROOT]` (default `.`).
+//! Usage: `ipplane-diag [REPO_ROOT]` (default `.`), or `ipplane-diag --wfp-cleanup` (Windows,
+//! elevated) to delete any IppLane WFP filters left behind.
 
 #![forbid(unsafe_code)]
 
@@ -64,9 +65,42 @@ fn run(root: &Path) -> Result<String, String> {
     Ok(render(&policy, &accounts, &swept))
 }
 
+/// What the command line asks for.
+#[derive(Debug, PartialEq, Eq)]
+enum Mode {
+    Report(String),
+    WfpCleanup,
+}
+
+fn parse_args(args: &[String]) -> Mode {
+    match args.first().map(String::as_str) {
+        Some("--wfp-cleanup") => Mode::WfpCleanup,
+        Some(root) => Mode::Report(root.to_owned()),
+        None => Mode::Report(".".into()),
+    }
+}
+
+#[cfg(windows)]
+fn wfp_cleanup() -> Result<String, String> {
+    let engine = ipplane_platform::win::wfp::WfpEngine::open_static().map_err(|e| e.to_string())?;
+    let n = engine.remove_all_ipplane().map_err(|e| e.to_string())?;
+    Ok(format!(
+        "wfp cleanup: removed {n} IppLane filter(s) and the IppLane sublayer\n"
+    ))
+}
+
+#[cfg(not(windows))]
+fn wfp_cleanup() -> Result<String, String> {
+    Err("--wfp-cleanup is only available on Windows".into())
+}
+
 fn main() {
-    let root = std::env::args().nth(1).unwrap_or_else(|| ".".into());
-    match run(Path::new(&root)) {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let result = match parse_args(&args) {
+        Mode::Report(root) => run(Path::new(&root)),
+        Mode::WfpCleanup => wfp_cleanup(),
+    };
+    match result {
         Ok(report) => print!("{report}"),
         Err(e) => {
             eprintln!("ipplane-diag: {e}");
@@ -135,5 +169,19 @@ mod tests {
         let err = run(&dir).unwrap_err();
         std::fs::remove_dir_all(&dir).ok();
         assert!(err.contains("threshold_pct"), "{err}");
+    }
+
+    #[test]
+    fn args_default_to_report_on_cwd() {
+        assert_eq!(parse_args(&[]), Mode::Report(".".into()));
+        assert_eq!(
+            parse_args(&["D:/repo".into()]),
+            Mode::Report("D:/repo".into())
+        );
+    }
+
+    #[test]
+    fn args_wfp_cleanup_flag() {
+        assert_eq!(parse_args(&["--wfp-cleanup".into()]), Mode::WfpCleanup);
     }
 }

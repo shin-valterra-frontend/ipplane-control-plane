@@ -17,6 +17,10 @@ jobs:
         shell: bash
       - run: cargo test --workspace --no-fail-fast
         shell: bash
+      - run: cargo test -p ipplane-platform --test wfp_smoke -- --nocapture
+        shell: bash
+        env:
+          IPPLANE_WFP_SMOKE: "1"
   dag-linux:
     runs-on: ubuntu-latest
     steps:

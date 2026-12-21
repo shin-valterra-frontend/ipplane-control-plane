@@ -1,2 +1,3 @@
-//! Windows backend (Wave 1: stub only, no FFI).
+//! Windows backend. `unsafe` is confined to this module and every block carries `// SAFETY:`.
 pub mod filters;
+pub mod wfp;

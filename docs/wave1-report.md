@@ -135,3 +135,10 @@ Review độc lập nhánh `wave2-debt` → đã sửa: IPv4-mapped IPv6 (`::fff
 ## Phụ lục — Wave 2+ Bước 1: `policy_loader.rs`
 
 Thêm `crates/control-plane/src/policy_loader.rs` (file `.rs` bổ sung thứ hai, đã duyệt; `rs_tree_matches_f1` cập nhật). `parse_policy`/`load_policy`: từ chối key lạ (`deny_unknown_fields`), kiểm `threshold_pct` 1..=100, CIDR sai cú pháp hoặc `/0`, chuẩn hoá host bits và từ chối CIDR trùng sau chuẩn hoá. `ipplane-diag` dùng loader này. 160 test pass.
+
+## Phụ lục — Wave 2+ Bước 2: WFP thật cho rule bypass
+
+- `crates/platform/src/win/wfp.rs`: phần thuần (`filter_specs`, `rule_of`, `rules_from_names`) test trên mọi OS; phần `#[cfg(windows)]` dùng crate `windows` 0.101 (chỉ trên Windows) với `WfpEngine` (session **động**, `Drop` đóng handle → Windows tự xoá mọi object), cài filter **PERMIT** trong một transaction (lỗi → abort), sublayer GUID cố định, `WfpBackend: PlatformBackend`. Mọi khối `unsafe` có `// SAFETY:` (ép bằng test `every_unsafe_block_has_safety_comment`); `unsafe` ngoài `platform/src/win/` bị test `unsafe_only_under_platform_win` chặn; trên OS khác `platform` vẫn `forbid(unsafe_code)`.
+- `crates/platform/tests/wfp_smoke.rs`: smoke test thật, chỉ chạy khi `IPPLANE_WFP_SMOKE=1` (CI Windows bật), chạy tuần tự.
+- `ipplane-diag --wfp-cleanup`: gỡ khẩn cấp mọi filter + sublayer IppLane.
+- Không cài filter BLOCK nào — để dành cho #8 Kill Switch.

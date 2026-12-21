@@ -145,6 +145,9 @@ fn rs_tree_matches_f1() {
         "platform/src/lib.rs",
         "platform/src/win/mod.rs",
         "platform/src/win/filters.rs",
+        // Wave 2 step 2 (approved by Shin): real WFP backend + guarded smoke test.
+        "platform/src/win/wfp.rs",
+        "platform/tests/wfp_smoke.rs",
         "proxy-adapters/src/lib.rs",
         "proxy-adapters/src/webhook.rs",
         "ui/src/lib.rs",
@@ -168,5 +171,71 @@ fn workspace_has_no_unused_runtime_deps() {
             !deps.contains_key(gone),
             "workspace still declares unused `{gone}`"
         );
+    }
+}
+
+fn scan_unsafe(dir: &Path, hits: &mut Vec<String>) {
+    let re = regex_lite_unsafe();
+    for e in std::fs::read_dir(dir).unwrap() {
+        let p = e.unwrap().path();
+        if p.file_name().is_some_and(|n| n == "target") {
+            continue;
+        }
+        if p.is_dir() {
+            scan_unsafe(&p, hits);
+        } else if p.extension().is_some_and(|x| x == "rs") {
+            let rel = p.to_string_lossy().replace('\\', "/");
+            let text = std::fs::read_to_string(&p).unwrap();
+            if re(&text) && !rel.contains("/platform/src/win/") {
+                hits.push(rel);
+            }
+        }
+    }
+}
+
+/// Needles built at runtime so this file does not match its own scan.
+fn needles() -> [String; 3] {
+    let kw = ["un", "safe"].concat();
+    [format!("{kw} {{"), format!("{kw} impl"), format!("{kw} fn")]
+}
+
+/// True if the text contains an `unsafe` block, impl or fn (not the word in docs or lint names).
+fn regex_lite_unsafe() -> impl Fn(&str) -> bool {
+    let n = needles();
+    move |t: &str| {
+        t.lines()
+            .map(str::trim_start)
+            .filter(|l| !l.starts_with("//"))
+            .any(|l| n.iter().any(|x| l.contains(x.as_str())))
+    }
+}
+
+#[test]
+fn unsafe_only_under_platform_win() {
+    let mut hits = Vec::new();
+    scan_unsafe(&root().join("crates"), &mut hits);
+    assert!(hits.is_empty(), "unsafe outside platform/src/win: {hits:?}");
+}
+
+#[test]
+fn every_unsafe_block_has_safety_comment() {
+    let dir = root().join("crates/platform/src/win");
+    for e in std::fs::read_dir(dir).unwrap() {
+        let p = e.unwrap().path();
+        let text = std::fs::read_to_string(&p).unwrap();
+        let lines: Vec<&str> = text.lines().collect();
+        let n = needles();
+        for (i, l) in lines.iter().enumerate() {
+            let t = l.trim_start();
+            if !t.starts_with("//") && (t.contains(n[0].as_str()) || t.contains(n[1].as_str())) {
+                let window = &lines[i.saturating_sub(4)..i];
+                assert!(
+                    window.iter().any(|w| w.contains("// SAFETY:")),
+                    "{}:{} unsafe without // SAFETY:",
+                    p.display(),
+                    i + 1
+                );
+            }
+        }
     }
 }

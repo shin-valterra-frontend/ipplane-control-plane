@@ -1,0 +1,94 @@
+//! Real WFP smoke test. Runs only on Windows with `IPPLANE_WFP_SMOKE=1` and Administrator rights
+//! (CI's throwaway Windows runner); otherwise it returns early. Installs only PERMIT filters in a
+//! dynamic session, so it cannot cut connectivity and leaves nothing behind.
+
+#[cfg(windows)]
+mod smoke {
+    use ipplane_domain::quarantine::BypassSet;
+    use ipplane_domain::snapshot::{Snapshot, SnapshotStore};
+    use ipplane_platform::win::filters::plan_bypass_filters;
+    use ipplane_platform::win::wfp::{filter_specs, WfpBackend, WfpEngine};
+    use ipplane_platform::PlatformBackend;
+
+    /// WFP filters are machine-wide, so the smoke tests must not overlap.
+    static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    fn enabled() -> bool {
+        let on = std::env::var("IPPLANE_WFP_SMOKE").as_deref() == Ok("1");
+        if !on {
+            eprintln!("wfp_smoke: skipped (set IPPLANE_WFP_SMOKE=1 as Administrator to run)");
+        }
+        on
+    }
+
+    fn bypass() -> BypassSet {
+        BypassSet::from_policy(
+            &[
+                "100.64.0.0/10".into(),
+                "192.168.0.0/16".into(),
+                "10.0.0.0/8".into(),
+            ],
+            &[9000],
+            &[1935],
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn dynamic_session_installs_then_auto_removes() {
+        if !enabled() {
+            return;
+        }
+        let _g = SERIAL
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let specs = filter_specs(&bypass());
+        {
+            let engine =
+                WfpEngine::open_dynamic().expect("open dynamic WFP session (run elevated)");
+            let ids = engine.install(&specs).expect("install PERMIT filters");
+            assert_eq!(ids.len(), specs.len());
+            assert_eq!(engine.list_ipplane_filters().unwrap().len(), specs.len());
+        } // session closes here: Windows deletes every object it created
+        let after = WfpEngine::open_dynamic().unwrap();
+        assert!(
+            after.list_ipplane_filters().unwrap().is_empty(),
+            "dynamic filters must vanish on close"
+        );
+    }
+
+    #[test]
+    fn backend_enumerates_and_verifies_clean() {
+        if !enabled() {
+            return;
+        }
+        let _g = SERIAL
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let backend = WfpBackend::new(WfpEngine::open_dynamic().unwrap());
+        backend.install(&filter_specs(&bypass())).unwrap();
+        let expected = plan_bypass_filters(&bypass());
+        assert_eq!(backend.enumerate_tagged("ipplane-").unwrap(), expected);
+        let baseline = SnapshotStore.compute_hash(&Snapshot {
+            version: 0,
+            hash: [0; 32],
+            rules: expected,
+        });
+        assert!(backend.verify_clean(baseline).unwrap());
+    }
+
+    #[test]
+    fn emergency_cleanup_removes_everything() {
+        if !enabled() {
+            return;
+        }
+        let _g = SERIAL
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let engine = WfpEngine::open_dynamic().unwrap();
+        let specs = filter_specs(&bypass());
+        engine.install(&specs).unwrap();
+        assert_eq!(engine.remove_all_ipplane().unwrap(), specs.len());
+        assert!(engine.list_ipplane_filters().unwrap().is_empty());
+    }
+}
