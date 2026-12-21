@@ -17,7 +17,13 @@ jobs:
         shell: bash
       - run: cargo test --workspace --no-fail-fast
         shell: bash
-      - run: cargo test -p ipplane-platform --test wfp_smoke -- --nocapture
+      - run: |
+          cargo test -p ipplane-platform --test wfp_smoke -- --nocapture > wfp_smoke.log 2>&1 || {
+            cat wfp_smoke.log
+            grep -E "panicked|assert|failed|0x[0-9A-F]{8}|^test " wfp_smoke.log | head -20 | sed 's/^/::error title=wfp_smoke::/'
+            exit 1
+          }
+          cat wfp_smoke.log
         shell: bash
         env:
           IPPLANE_WFP_SMOKE: "1"
