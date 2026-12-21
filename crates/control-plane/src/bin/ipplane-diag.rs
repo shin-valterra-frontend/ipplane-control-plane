@@ -9,6 +9,7 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 use ipplane_control_plane::policy::Policy;
+use ipplane_control_plane::policy_loader::load_policy;
 use ipplane_domain::accounts_loader::{load_accounts, Account};
 use ipplane_domain::lease::ensure_flippable;
 use ipplane_domain::sweep::{sweep_by_tag, TAG_PREFIX};
@@ -53,10 +54,7 @@ fn render(policy: &Policy, accounts: &[Account], swept: &[String]) -> String {
 
 /// Load configuration under `root` and produce the report.
 fn run(root: &Path) -> Result<String, String> {
-    let policy_text = std::fs::read_to_string(root.join("policy.toml"))
-        .map_err(|e| format!("policy.toml: {e}"))?;
-    let policy: Policy = toml::from_str(&policy_text).map_err(|e| format!("policy.toml: {e}"))?;
-    policy.validate().map_err(|e| format!("policy.toml: {e}"))?;
+    let policy = load_policy(&root.join("policy.toml")).map_err(|e| format!("policy.toml: {e}"))?;
     let accounts = load_accounts(&root.join("docs/accounts.yaml"))
         .map_err(|e| format!("accounts.yaml: {e}"))?;
     // Wave 1: no WFP backend yet; an empty in-memory backend stands in (real sweep in Wave 2).

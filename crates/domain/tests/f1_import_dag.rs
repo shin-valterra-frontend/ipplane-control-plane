@@ -116,6 +116,8 @@ fn rs_tree_matches_f1() {
         "control-plane/src/policy.rs",
         "control-plane/src/capability.rs",
         "control-plane/src/coalesce.rs",
+        // Wave 2 step 1 (approved by Shin): policy loader.
+        "control-plane/src/policy_loader.rs",
         // Wave 1.1 (approved addition, Option B): diagnostic CLI.
         "control-plane/src/bin/ipplane-diag.rs",
         "control-plane/tests/capability_coalesce.rs",

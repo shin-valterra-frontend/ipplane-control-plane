@@ -4,6 +4,7 @@ use std::collections::VecDeque;
 
 /// `[canary]` section of `policy.toml` (defaults mirror the file).
 #[derive(Debug, Clone, PartialEq, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct CanaryPolicy {
     pub hits_1_brake: f64,
     pub hits_1_window_secs: u64,

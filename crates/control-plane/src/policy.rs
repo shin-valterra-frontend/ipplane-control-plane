@@ -1,5 +1,5 @@
 //! Wave 1 policy defaults mirroring `policy.toml`.
-// TODO(wave2): policy_loader.rs — load, validate and hot-reload policy.toml.
+// Loading + validation lives in `policy_loader.rs`. TODO(wave3): hot-reload.
 
 use ipplane_domain::canary::CanaryPolicy;
 use ipplane_domain::error::DomainError;
@@ -7,6 +7,7 @@ use ipplane_domain::quarantine::BypassSet;
 
 /// `[blast]` section.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct BlastPolicy {
     pub threshold_pct: u8,
     pub window_secs: u64,
@@ -14,6 +15,7 @@ pub struct BlastPolicy {
 
 /// `[capability]` section.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct CapabilityPolicy {
     pub lease_ttl_secs: u64,
     pub coalesce_window_ms: u64,
@@ -31,6 +33,7 @@ impl CapabilityPolicy {
 
 /// `[bypass]` section: traffic that never goes through the account plane.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct BypassPolicy {
     pub cidrs: Vec<String>,
     pub media_udp_ports: Vec<u16>,
@@ -39,6 +42,7 @@ pub struct BypassPolicy {
 
 /// Whole policy document.
 #[derive(Debug, Clone, PartialEq, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Policy {
     pub canary: CanaryPolicy,
     pub blast: BlastPolicy,

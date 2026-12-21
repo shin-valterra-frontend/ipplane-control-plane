@@ -131,3 +131,7 @@ Sau sửa: 123 passed, 0 failed; `scripts/verify.sh` → `✅ ALL CHECKS PASSED`
 Còn lại cho Wave 2 chính: WFP backend thật áp các rule bypass, `policy_loader.rs` đầy đủ, #8 #9 #12 #15.
 
 Review độc lập nhánh `wave2-debt` → đã sửa: IPv4-mapped IPv6 (`::ffff:10.x`) giờ được phân loại như IPv4; `Policy::validate` kiểm cả CIDR bypass (sai cú pháp, `/0`) và được `ipplane-diag` gọi khi nạp; CIDR chuẩn hoá host bits; `Coalescer::with_max_latency` không nhỏ hơn window. Hoãn (Minor): TTL của issuer và max TTL của verifier đặt riêng (nên lấy từ cùng một hằng policy); `counts_flow`/`plan_bypass_filters` chưa có caller cho tới khi có WFP backend; tag bypass chứa `/` — kiểm ràng buộc tên filter WFP khi làm backend thật. 149 test pass.
+
+## Phụ lục — Wave 2+ Bước 1: `policy_loader.rs`
+
+Thêm `crates/control-plane/src/policy_loader.rs` (file `.rs` bổ sung thứ hai, đã duyệt; `rs_tree_matches_f1` cập nhật). `parse_policy`/`load_policy`: từ chối key lạ (`deny_unknown_fields`), kiểm `threshold_pct` 1..=100, CIDR sai cú pháp hoặc `/0`, chuẩn hoá host bits và từ chối CIDR trùng sau chuẩn hoá. `ipplane-diag` dùng loader này. 160 test pass.
