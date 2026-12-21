@@ -162,6 +162,9 @@ fn workspace_has_no_unused_runtime_deps() {
     let v: toml::Table = toml::from_str(&text).unwrap();
     let deps = v["workspace"]["dependencies"].as_table().unwrap();
     for gone in ["tokio", "bytes", "tracing-subscriber"] {
-        assert!(!deps.contains_key(gone), "workspace still declares unused `{gone}`");
+        assert!(
+            !deps.contains_key(gone),
+            "workspace still declares unused `{gone}`"
+        );
     }
 }
