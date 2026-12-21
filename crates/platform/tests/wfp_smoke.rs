@@ -67,8 +67,10 @@ mod smoke {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let backend = WfpBackend::new(WfpEngine::open_dynamic().unwrap());
         backend.install(&filter_specs(&bypass())).unwrap();
-        let expected = plan_bypass_filters(&bypass());
+        let mut expected = plan_bypass_filters(&bypass());
+        expected.sort_by(|a, b| a.tag.cmp(&b.tag));
         assert_eq!(backend.enumerate_tagged("ipplane-").unwrap(), expected);
+        assert_eq!(backend.enumerate_tagged("ipplane-media-").unwrap().len(), 2);
         let baseline = SnapshotStore.compute_hash(&Snapshot {
             version: 0,
             hash: [0; 32],

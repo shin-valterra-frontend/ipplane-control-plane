@@ -452,7 +452,7 @@ mod sys {
     }
 
     impl WfpBackend {
-        /// Backend owning `engine` (normally a dynamic session).
+        /// Backend owning `engine` (normally a dynamic session). Enumeration is sorted by tag.
         #[must_use]
         pub fn new(engine: WfpEngine) -> Self {
             Self {
@@ -477,7 +477,10 @@ mod sys {
                 .into_iter()
                 .map(|(_, n)| n)
                 .collect();
-            Ok(rules_from_names(&names))
+            // WFP enumerates in its own (layer/weight) order; sort so callers get a stable list.
+            let mut rules = rules_from_names(&names);
+            rules.sort_by(|a, b| a.tag.cmp(&b.tag));
+            Ok(rules)
         }
     }
 
