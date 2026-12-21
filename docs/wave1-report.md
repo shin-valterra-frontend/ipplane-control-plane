@@ -1,0 +1,92 @@
+# IppLane Wave 1 v1.0 — Report
+
+Ngày: 2026-12-21 · Branch: `wave1-v1.0` · Toolchain: rustc 1.100.1 (MSVC, Windows 11 Pro 26100)
+
+## 1. git log --oneline
+
+```text
+5e7e2eb chore(workspace): bootstrap 5 crates + toolchain
+217b042 chore(workspace): force LF line endings (verify.sh must run in bash)
+516ee8d feat(domain): clock, WAL journal, sweep, accounts loader
+9fedbbe feat(domain,proxy): 3-tier challenge classifier + quorum (F3)
+b22c8e8 feat(domain): content-addressed snapshot + tag-diff sweep (#16)
+cd86c48 feat(domain): canary 5% guard + brake + ASN isolator (F2 #14)
+2cbdabe feat(platform,domain): 3-plane priority + quarantine scope + blast cap (#13)
+ea1c999 feat(control-plane,ui): capability lease + coalesce + PENDING (#18)
+(+ commit này) feat(wave1): complete Wave 1 — F1-F4 enforced, all tests pass
+```
+
+## 2. Acceptance Criteria
+
+| # | Tiêu chí | Kết quả | Đo lường |
+|---|---|---|---|
+| AC-1 | Biên dịch sạch | PASS | `cargo check --workspace --all-targets` → 0 warning, 0 error |
+| AC-2 | Clippy sạch | PASS | `cargo clippy --workspace --all-targets -- -D warnings` exit 0 |
+| AC-3 | Test xanh | PASS | 111 passed, 0 failed, 0 ignored (≥ 60) |
+| AC-4 | Cây thư mục F1 | PASS | `find crates -maxdepth 4 -name "*.rs"` = 36 file, khớp 100% §4 (test `rs_tree_matches_f1`) |
+| AC-5 | DAG 1 chiều | PASS | `f1_import_dag` 8/8 + verify.sh [6/7] |
+| AC-6 | 429 không failover | PASS | `f2_429_no_failover` 5/5 (gồm proptest) |
+| AC-7 | Variant `Signal` | PASS | 5/5 trong `crates/domain/src/error.rs` |
+| AC-8 | Quorum 8 tổ hợp | PASS | `f3_quorum_vote` 8/8 + proptest |
+| AC-9 | Signature `classify` | PASS | `challenge.rs:45: pub fn classify(v: Vote) -> ChallengeOutcome` |
+| AC-10 | UK không flip | PASS | `f4_uk_immutable` 7/7 |
+| AC-11 | `ensure_flippable` | PASS | 9 lần xuất hiện (lease.rs 5, f4 test 4) |
+| AC-12 | Coverage | SKIP | `cargo llvm-cov` chưa cài (`no such command: llvm-cov`) — xem §4 |
+| AC-13 | Doc build | PASS | `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps` exit 0 |
+| AC-14 | `#![forbid(unsafe_code)]` | PASS | 4/4 (dòng 1 của lib.rs) |
+| AC-15 | `snapshot_zombie` | PASS | 7/7 |
+| AC-16 | `canary_brake` | PASS | 11/11 |
+| AC-17 | `capability_coalesce` | PASS | 9/9 |
+| AC-18 | `/// # Errors` | PASS | `clippy::missing_errors_doc` bật ở mọi lib.rs + `-D warnings` |
+| AC-19 | README | PASS | `docs/README.md` 24 dòng |
+| AC-20 | Decision Registry | PASS | 18 mục: 15 frozen (10 nền + 5 W1), 2 accepted (W2), 1 proposed (W3) |
+
+`scripts/verify.sh` → `✅ ALL CHECKS PASSED` (exit 0).
+
+## 3. cargo test --workspace
+
+| Test binary | Pass |
+|---|---|
+| ipplane-domain (lib) | 35 |
+| domain/tests/canary_brake | 11 |
+| domain/tests/f1_import_dag | 8 |
+| domain/tests/f2_429_no_failover | 5 |
+| domain/tests/f3_quorum_vote | 9 |
+| domain/tests/f4_uk_immutable | 7 |
+| domain/tests/snapshot_zombie | 7 |
+| ipplane-control-plane (lib) | 4 |
+| control-plane/tests/capability_coalesce | 9 |
+| ipplane-platform (lib) | 6 |
+| ipplane-proxy-adapters (lib) | 5 |
+| ipplane-ui (lib) | 5 |
+| **Tổng** | **111 passed · 0 failed · 0 ignored** |
+
+## 4. Coverage
+
+SKIP — `cargo-llvm-cov` chưa cài trên máy. Để đo: `rustup component add llvm-tools-preview && cargo install cargo-llvm-cov && cargo llvm-cov --workspace --summary-only`.
+
+## 5. File ↔ Sơ đồ ↔ Wave
+
+| File | Sơ đồ | Wave |
+|---|---|---|
+| domain/src/error.rs, clock.rs, journal.rs, accounts_loader.rs, session_state.rs | #3 #5 nền tảng | foundation |
+| domain/src/challenge.rs, proxy-adapters/src/webhook.rs, tests/f3_quorum_vote.rs | #4 | 1 |
+| platform/src/lib.rs, platform/src/win/{mod,filters}.rs, domain/src/{quarantine,blast}.rs | #13 | 1 |
+| domain/src/{canary,queue,asn_cache}.rs, tests/{canary_brake,f2_429_no_failover}.rs | #14 | 1 |
+| domain/src/{snapshot,sweep}.rs, tests/snapshot_zombie.rs | #16 | 1 |
+| control-plane/src/{capability,coalesce}.rs, ui/src/{ipc,state}.rs, tests/capability_coalesce.rs | #18 | 1 |
+| domain/src/lease.rs, tests/f4_uk_immutable.rs | #9 (F4 guard) | 1 |
+| control-plane/src/{intent,reconciler,policy}.rs | #2 skeleton | foundation → 2 |
+| domain/tests/f1_import_dag.rs | #10 (F1) | foundation |
+
+## 6. TODO cho Wave 2/3
+
+- `policy_loader.rs` đầy đủ (load/validate/hot-reload `policy.toml`) — `control-plane/src/policy.rs` (#9). Wave 2.
+- Reconciler apply/verify/rollback thật qua WAL journal — `control-plane/src/reconciler.rs` (#2, #5). Wave 2.
+- WFP thật (`windows` crate, unsafe + `// SAFETY:`) cho `platform/win/` — #13, #8 Kill Switch. Wave 2.
+- #12 Predictive Pre-Warm (guard F4 `ensure_prewarmable` đã có). Wave 2.
+- #15 Proof-of-Clean Probation (dựa trên `SnapshotStore` + `verify_clean`). Wave 2.
+- #17 Temporal Jitter Guard / scheduler. Wave 3 (proposed).
+- #11 Decision registry tooling. Wave 2+.
+- UI thật (Tauri) dùng `ui::state::UiState`. Wave 2+.
+- Wave 1.1 (đã duyệt, commit riêng): `crates/control-plane/src/bin/ipplane-diag.rs`.

@@ -37,9 +37,9 @@ impl SnapshotStore {
         h.update(s.version.to_le_bytes());
         for r in rules {
             h.update(r.id.as_bytes());
-            h.update([0]);
+            h.update(b"\0");
             h.update(r.tag.as_bytes());
-            h.update([b'\n']);
+            h.update(b"\n");
         }
         h.finalize().into()
     }

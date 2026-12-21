@@ -28,3 +28,59 @@ pub fn next_state(cur: SessionState, signal: &Signal) -> SessionState {
         _ => cur,
     }
 }
+
+/// Allowed lifecycle edges (D-003).
+#[must_use]
+pub fn can_transition(from: SessionState, to: SessionState) -> bool {
+    use SessionState as S;
+    matches!(
+        (from, to),
+        (S::Idle, S::Planning)
+            | (S::Planning, S::Applying | S::Idle)
+            | (S::Applying, S::Verifying | S::RolledBack)
+            | (S::Verifying, S::Active | S::RolledBack | S::Quarantined)
+            | (S::Active, S::Failover | S::Quarantined | S::Idle)
+            | (S::Failover, S::Active | S::Quarantined | S::RolledBack)
+            | (S::Quarantined | S::RolledBack, S::Idle)
+            | (S::Quarantined, S::RolledBack)
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use SessionState as S;
+
+    #[test]
+    fn lifecycle_happy_path() {
+        let path = [
+            S::Idle,
+            S::Planning,
+            S::Applying,
+            S::Verifying,
+            S::Active,
+            S::Idle,
+        ];
+        assert!(path.windows(2).all(|w| can_transition(w[0], w[1])));
+        assert!(!can_transition(S::Idle, S::Active));
+    }
+
+    #[test]
+    fn quarantined_only_to_rolledback_or_idle() {
+        let all = [
+            S::Idle,
+            S::Planning,
+            S::Applying,
+            S::Verifying,
+            S::Active,
+            S::Failover,
+            S::Quarantined,
+            S::RolledBack,
+        ];
+        let allowed: Vec<_> = all
+            .iter()
+            .filter(|&&t| can_transition(S::Quarantined, t))
+            .collect();
+        assert_eq!(allowed, vec![&S::Idle, &S::RolledBack]);
+    }
+}
