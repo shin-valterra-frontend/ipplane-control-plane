@@ -142,3 +142,5 @@ Thêm `crates/control-plane/src/policy_loader.rs` (file `.rs` bổ sung thứ ha
 - `crates/platform/tests/wfp_smoke.rs`: smoke test thật, chỉ chạy khi `IPPLANE_WFP_SMOKE=1` (CI Windows bật), chạy tuần tự.
 - `ipplane-diag --wfp-cleanup`: gỡ khẩn cấp mọi filter + sublayer IppLane.
 - Không cài filter BLOCK nào — để dành cho #8 Kill Switch.
+- Review độc lập → đã sửa: `WfpEngine` bỏ `Sync`; media ở lớp accept khớp **local port**; `install` chỉ trên session động, một lần mỗi session, và từ chối khi session khác đang giữ sublayer; cleanup chạy trong transaction; `--wfp-cleanup` bắt buộc `--force`.
+- Hoãn (trước #8 Kill Switch): `#![deny(unsafe_code)]` + `allow` riêng cho `mod sys`; test SAFETY quét đệ quy và cả `unsafe fn`; bypass IPv6 của Tailscale (`fd7a:115c:a1e0::/48`); PERMIT mềm không thắng BLOCK của sublayer khác (Defender/VPN khác) — cần ghi tài liệu; smoke test mới kiểm cài/gỡ, chưa kiểm traffic thật khớp rule.
