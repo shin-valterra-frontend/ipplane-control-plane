@@ -86,8 +86,17 @@ impl Policy {
     /// Check value ranges that the TOML schema cannot express.
     ///
     /// # Errors
-    /// [`PolicyError::Invalid`] when `blast.threshold_pct` is outside `1..=100`.
+    /// [`PolicyError::Invalid`] when `blast.threshold_pct` is outside `1..=100`, a bypass CIDR
+    /// is malformed, or a bypass CIDR is `/0` (which would put every flow on the Control plane).
     pub fn validate(&self) -> Result<(), PolicyError> {
+        let bypass = self
+            .bypass_set()
+            .map_err(|e| PolicyError::Invalid(e.to_string()))?;
+        if let Some(c) = bypass.cidrs().iter().find(|c| c.prefix == 0) {
+            return Err(PolicyError::Invalid(format!(
+                "bypass CIDR {c} is /0 and would disable quarantine"
+            )));
+        }
         if !(1..=100).contains(&self.blast.threshold_pct) {
             return Err(PolicyError::Invalid(format!(
                 "blast.threshold_pct must be 1..=100, got {}",
@@ -141,5 +150,19 @@ mod tests {
             b.plane_of("8.8.8.8".parse().unwrap(), Proto::Tcp, 1935),
             Plane::Media
         );
+    }
+
+    #[test]
+    fn validate_rejects_zero_prefix_cidr() {
+        let mut p = Policy::default();
+        p.bypass.cidrs.push("0.0.0.0/0".into());
+        assert!(matches!(p.validate(), Err(PolicyError::Invalid(m)) if m.contains("/0")));
+    }
+
+    #[test]
+    fn validate_rejects_bad_cidr() {
+        let mut p = Policy::default();
+        p.bypass.cidrs = vec!["10.0.0.0".into()];
+        assert!(p.validate().is_err());
     }
 }

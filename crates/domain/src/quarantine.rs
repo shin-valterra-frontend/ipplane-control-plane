@@ -81,7 +81,12 @@ impl Cidr {
         if prefix > 32 {
             return Err(bad());
         }
-        Ok(Self { net, prefix })
+        let raw = Self { net, prefix };
+        // Normalise host bits so `10.0.0.5/8` is stored (and tagged) as `10.0.0.0/8`.
+        Ok(Self {
+            net: Ipv4Addr::from(u32::from(net) & raw.mask()),
+            prefix,
+        })
     }
 
     fn mask(self) -> u32 {
@@ -92,10 +97,11 @@ impl Cidr {
         }
     }
 
-    /// Whether `ip` lies inside this network (IPv6 never matches).
+    /// Whether `ip` lies inside this network. IPv4-mapped IPv6 (`::ffff:a.b.c.d`, as reported by
+    /// dual-stack sockets) is treated as IPv4; other IPv6 never matches.
     #[must_use]
     pub fn contains(self, ip: IpAddr) -> bool {
-        match ip {
+        match ip.to_canonical() {
             IpAddr::V4(v4) => (u32::from(v4) & self.mask()) == (u32::from(self.net) & self.mask()),
             IpAddr::V6(_) => false,
         }
@@ -294,5 +300,26 @@ mod tests {
     #[test]
     fn cidr_display_roundtrip() {
         assert_eq!(set().cidrs()[0].to_string(), "100.64.0.0/10");
+    }
+
+    #[test]
+    fn ipv4_mapped_v6_is_classified_as_v4() {
+        assert_eq!(
+            set().plane_of(ip("::ffff:10.0.0.5"), Proto::Tcp, 443),
+            Plane::Control
+        );
+        assert_eq!(
+            set().plane_of(ip("::ffff:100.64.1.2"), Proto::Tcp, 443),
+            Plane::Control
+        );
+        assert_eq!(
+            set().plane_of(ip("::ffff:8.8.8.8"), Proto::Tcp, 443),
+            Plane::Account
+        );
+    }
+
+    #[test]
+    fn host_bits_are_normalised() {
+        assert_eq!(Cidr::parse("10.0.0.5/8").unwrap().to_string(), "10.0.0.0/8");
     }
 }

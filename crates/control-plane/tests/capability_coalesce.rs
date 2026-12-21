@@ -161,3 +161,11 @@ fn lease_at_exact_max_ttl_ok() {
     let (i, v, _c) = pair(1000);
     assert_eq!(v.verify(&i.issue("a", "media", true)), Ok(()));
 }
+
+#[test]
+fn with_max_latency_clamped_to_window() {
+    assert_eq!(
+        Coalescer::new(200).with_max_latency(0).max_latency_ms(),
+        200
+    );
+}

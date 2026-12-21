@@ -23,6 +23,6 @@ toml               = "0.8"
 ipplane-domain     = { path = "crates/domain" }
 ipplane-platform   = { path = "crates/platform" }
 
-# Wave 2: unused runtime deps (tokio, bytes, tracing-subscriber) removed; the cargo lint for
-# unused workspace dependencies stays at its default so new strays surface as warnings.
+# Wave 2: unused runtime deps (tokio, bytes, tracing-subscriber) removed. The table is kept
+# because every crate inherits `[lints] workspace = true`.
 [workspace.lints.cargo]

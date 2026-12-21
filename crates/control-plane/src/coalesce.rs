@@ -35,10 +35,11 @@ impl Coalescer {
         }
     }
 
-    /// Override the burst latency cap.
+    /// Override the burst latency cap; values below the window are raised to the window so a
+    /// burst is never flushed sooner than the 200ms coalescing guarantee.
     #[must_use]
     pub fn with_max_latency(mut self, max_latency_ms: u64) -> Self {
-        self.max_latency_ms = max_latency_ms;
+        self.max_latency_ms = max_latency_ms.max(self.window_ms);
         self
     }
 

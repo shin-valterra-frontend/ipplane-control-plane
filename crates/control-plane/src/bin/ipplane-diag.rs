@@ -56,6 +56,7 @@ fn run(root: &Path) -> Result<String, String> {
     let policy_text = std::fs::read_to_string(root.join("policy.toml"))
         .map_err(|e| format!("policy.toml: {e}"))?;
     let policy: Policy = toml::from_str(&policy_text).map_err(|e| format!("policy.toml: {e}"))?;
+    policy.validate().map_err(|e| format!("policy.toml: {e}"))?;
     let accounts = load_accounts(&root.join("docs/accounts.yaml"))
         .map_err(|e| format!("accounts.yaml: {e}"))?;
     // Wave 1: no WFP backend yet; an empty in-memory backend stands in (real sweep in Wave 2).
@@ -119,5 +120,22 @@ mod tests {
     #[test]
     fn run_on_missing_root_is_err() {
         assert!(run(std::path::Path::new("no/such/dir")).is_err());
+    }
+
+    #[test]
+    fn run_rejects_invalid_policy() {
+        let dir = std::env::temp_dir().join(format!("ipplane-diag-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("docs")).unwrap();
+        let policy = include_str!("../../../../policy.toml")
+            .replace("threshold_pct = 10", "threshold_pct = 0");
+        std::fs::write(dir.join("policy.toml"), policy).unwrap();
+        std::fs::write(
+            dir.join("docs/accounts.yaml"),
+            include_str!("../../../../docs/accounts.yaml"),
+        )
+        .unwrap();
+        let err = run(&dir).unwrap_err();
+        std::fs::remove_dir_all(&dir).ok();
+        assert!(err.contains("threshold_pct"), "{err}");
     }
 }

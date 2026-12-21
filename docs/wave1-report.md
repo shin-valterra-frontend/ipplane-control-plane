@@ -129,3 +129,5 @@ Sau sửa: 123 passed, 0 failed; `scripts/verify.sh` → `✅ ALL CHECKS PASSED`
 | 6 | Journal: CRC đúng nhưng JSON hỏng | Đã ghi tài liệu ở doc `Journal::replay` + `scan` | — |
 
 Còn lại cho Wave 2 chính: WFP backend thật áp các rule bypass, `policy_loader.rs` đầy đủ, #8 #9 #12 #15.
+
+Review độc lập nhánh `wave2-debt` → đã sửa: IPv4-mapped IPv6 (`::ffff:10.x`) giờ được phân loại như IPv4; `Policy::validate` kiểm cả CIDR bypass (sai cú pháp, `/0`) và được `ipplane-diag` gọi khi nạp; CIDR chuẩn hoá host bits; `Coalescer::with_max_latency` không nhỏ hơn window. Hoãn (Minor): TTL của issuer và max TTL của verifier đặt riêng (nên lấy từ cùng một hằng policy); `counts_flow`/`plan_bypass_filters` chưa có caller cho tới khi có WFP backend; tag bypass chứa `/` — kiểm ràng buộc tên filter WFP khi làm backend thật. 149 test pass.
