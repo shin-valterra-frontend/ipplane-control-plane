@@ -14,10 +14,11 @@ pub struct BlastRadiusCap {
 }
 
 impl BlastRadiusCap {
-    /// `< threshold` → Ok, `< 2×threshold` → `PausePool`, otherwise Escalate. Empty pool → Ok.
+    /// `< threshold` → Ok, `< 2×threshold` → `PausePool`, otherwise Escalate.
+    /// Empty pool or no dead sessions → Ok (even with a misconfigured `threshold_pct = 0`).
     #[must_use]
     pub fn check(&self, dead: u32, total: u32) -> BlastVerdict {
-        if total == 0 {
+        if total == 0 || dead == 0 {
             return BlastVerdict::Ok;
         }
         let pct = u64::from(dead) * 100 / u64::from(total);
@@ -72,5 +73,12 @@ mod tests {
         assert!(!BlastRadiusCap::applies_to_priority(10));
         assert!(!BlastRadiusCap::applies_to_priority(20));
         assert!(BlastRadiusCap::applies_to_priority(30));
+    }
+
+    #[test]
+    fn blast_zero_dead_always_ok() {
+        let zero = BlastRadiusCap { threshold_pct: 0 };
+        assert_eq!(zero.check(0, 100), BlastVerdict::Ok);
+        assert_eq!(CAP.check(0, 100), BlastVerdict::Ok);
     }
 }

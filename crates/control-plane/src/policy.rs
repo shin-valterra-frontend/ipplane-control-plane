@@ -61,6 +61,29 @@ impl Default for Policy {
     }
 }
 
+/// Invalid policy values.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum PolicyError {
+    #[error("invalid policy: {0}")]
+    Invalid(String),
+}
+
+impl Policy {
+    /// Check value ranges that the TOML schema cannot express.
+    ///
+    /// # Errors
+    /// [`PolicyError::Invalid`] when `blast.threshold_pct` is outside `1..=100`.
+    pub fn validate(&self) -> Result<(), PolicyError> {
+        if !(1..=100).contains(&self.blast.threshold_pct) {
+            return Err(PolicyError::Invalid(format!(
+                "blast.threshold_pct must be 1..=100, got {}",
+                self.blast.threshold_pct
+            )));
+        }
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -69,5 +92,26 @@ mod tests {
     fn policy_default_matches_file() {
         let p: Policy = toml::from_str(include_str!("../../../policy.toml")).unwrap();
         assert_eq!(p, Policy::default());
+    }
+
+    #[test]
+    fn validate_accepts_default() {
+        assert_eq!(Policy::default().validate(), Ok(()));
+    }
+
+    #[test]
+    fn validate_rejects_zero_threshold() {
+        let mut p = Policy::default();
+        p.blast.threshold_pct = 0;
+        assert!(
+            matches!(p.validate(), Err(PolicyError::Invalid(m)) if m.contains("threshold_pct"))
+        );
+    }
+
+    #[test]
+    fn validate_rejects_over_100() {
+        let mut p = Policy::default();
+        p.blast.threshold_pct = 101;
+        assert!(p.validate().is_err());
     }
 }
