@@ -25,3 +25,8 @@ tempfile           = "3"
 toml               = "0.8"
 ipplane-domain     = { path = "crates/domain" }
 ipplane-platform   = { path = "crates/platform" }
+
+# Spec §3 mandates tokio/bytes/tracing-subscriber in the workspace table although Wave 1
+# does not use them yet (runtime lands in Wave 2); keep them without warnings.
+[workspace.lints.cargo]
+unused_workspace_dependencies = "allow"

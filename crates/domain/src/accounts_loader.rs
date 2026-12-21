@@ -1,1 +1,99 @@
-//! Module `accounts_loader` (Wave 1).
+//! Loads `docs/accounts.yaml` into typed [`Account`] records.
+
+use std::path::Path;
+
+use crate::error::DomainError;
+
+/// Operating region of an account.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub enum Region {
+    Uk,
+    Us,
+    Ca,
+    Sg,
+    Jp,
+    Kr,
+}
+
+/// Stable account identifier.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub struct AccountId(pub String);
+
+/// Autonomous system number of the egress.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub struct Asn(pub u32);
+
+/// One managed account.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct Account {
+    pub id: AccountId,
+    pub region: Region,
+    pub locked_region: bool,
+    pub asn: Asn,
+    pub proxy_url: String,
+    pub note: Option<String>,
+}
+
+#[derive(serde::Deserialize)]
+struct AccountsFile {
+    accounts: Vec<Account>,
+}
+
+/// Parse the `accounts.yaml` document.
+///
+/// # Errors
+/// Returns [`DomainError::Parse`] when the YAML is malformed, a field is missing,
+/// or a region is unknown.
+pub fn parse_accounts(yaml: &str) -> Result<Vec<Account>, DomainError> {
+    serde_yaml::from_str::<AccountsFile>(yaml)
+        .map(|f| f.accounts)
+        .map_err(|e| DomainError::Parse(e.to_string()))
+}
+
+/// Read and parse an accounts file from disk.
+///
+/// # Errors
+/// Returns [`DomainError::Io`] if the file cannot be read, or the errors of [`parse_accounts`].
+pub fn load_accounts(path: &Path) -> Result<Vec<Account>, DomainError> {
+    let text = std::fs::read_to_string(path)?;
+    parse_accounts(&text)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const DOCS: &str = include_str!("../../../docs/accounts.yaml");
+
+    #[test]
+    fn parses_docs_accounts_yaml() {
+        let accs = parse_accounts(DOCS).unwrap();
+        assert_eq!(accs.len(), 5);
+        let uk = &accs[0];
+        assert_eq!(uk.id, AccountId("acc_uk_01".into()));
+        assert_eq!(uk.region, Region::Uk);
+        assert!(uk.locked_region);
+        assert_eq!(uk.asn, Asn(5089));
+        assert!(accs[1..].iter().all(|a| !a.locked_region));
+    }
+
+    #[test]
+    fn unknown_region_is_err() {
+        let y =
+            "accounts:\n  - {id: x, region: Mars, locked_region: false, asn: 1, proxy_url: p}\n";
+        assert!(matches!(parse_accounts(y), Err(DomainError::Parse(_))));
+    }
+
+    #[test]
+    fn missing_field_is_err() {
+        let y = "accounts:\n  - {id: x, region: Us, locked_region: false, proxy_url: p}\n";
+        let err = parse_accounts(y).unwrap_err();
+        assert!(err.to_string().contains("asn"), "{err}");
+    }
+
+    #[test]
+    fn load_missing_file_is_io_err() {
+        let r = load_accounts(std::path::Path::new("definitely/not/here.yaml"));
+        assert!(matches!(r, Err(DomainError::Io(_))));
+    }
+}
