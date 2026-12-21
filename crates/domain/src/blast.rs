@@ -32,6 +32,12 @@ impl BlastRadiusCap {
         }
     }
 
+    /// Only Account-plane flows count toward the dead ratio; Control/Media (bypass) never do.
+    #[must_use]
+    pub fn counts_flow(plane: crate::quarantine::Plane) -> bool {
+        plane == crate::quarantine::Plane::Account
+    }
+
     /// The cap only ever matches Account-plane rules (priority 30), never 10/20.
     #[must_use]
     pub fn applies_to_priority(priority: u8) -> bool {
@@ -80,5 +86,13 @@ mod tests {
         let zero = BlastRadiusCap { threshold_pct: 0 };
         assert_eq!(zero.check(0, 100), BlastVerdict::Ok);
         assert_eq!(CAP.check(0, 100), BlastVerdict::Ok);
+    }
+
+    #[test]
+    fn blast_counts_only_account_flows() {
+        use crate::quarantine::Plane;
+        assert!(BlastRadiusCap::counts_flow(Plane::Account));
+        assert!(!BlastRadiusCap::counts_flow(Plane::Control));
+        assert!(!BlastRadiusCap::counts_flow(Plane::Media));
     }
 }

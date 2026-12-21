@@ -1,6 +1,10 @@
 //! #13 quarantine scope: only the Account plane may be quarantined; Control and Media are protected.
 
+use std::fmt;
+use std::net::{IpAddr, Ipv4Addr};
+
 use crate::accounts_loader::AccountId;
+use crate::error::DomainError;
 
 /// Plane a quarantine request targets.
 #[derive(Debug, Clone, Copy)]
@@ -39,6 +43,135 @@ pub fn quarantine(
     }
 }
 
+/// Traffic plane a flow belongs to (#13 split-plane).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Plane {
+    /// Control traffic (Tailscale, LAN): never quarantined, never counted by the blast cap.
+    Control,
+    /// Broadcast media (OBS/SRT ports): never quarantined, never counted by the blast cap.
+    Media,
+    /// Per-account traffic: the only plane quarantine and the blast cap act on.
+    Account,
+}
+
+/// Transport protocol of a flow.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Proto {
+    Tcp,
+    Udp,
+}
+
+/// IPv4 network in CIDR form.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Cidr {
+    pub net: Ipv4Addr,
+    pub prefix: u8,
+}
+
+impl Cidr {
+    /// Parse `a.b.c.d/n`.
+    ///
+    /// # Errors
+    /// [`DomainError::Parse`] for a missing prefix, a prefix above 32, or a non-IPv4 address.
+    pub fn parse(s: &str) -> Result<Self, DomainError> {
+        let bad = || DomainError::Parse(format!("invalid IPv4 CIDR: {s}"));
+        let (addr, len) = s.split_once('/').ok_or_else(bad)?;
+        let net: Ipv4Addr = addr.parse().map_err(|_| bad())?;
+        let prefix: u8 = len.parse().map_err(|_| bad())?;
+        if prefix > 32 {
+            return Err(bad());
+        }
+        Ok(Self { net, prefix })
+    }
+
+    fn mask(self) -> u32 {
+        if self.prefix == 0 {
+            0
+        } else {
+            u32::MAX << (32 - u32::from(self.prefix))
+        }
+    }
+
+    /// Whether `ip` lies inside this network (IPv6 never matches).
+    #[must_use]
+    pub fn contains(self, ip: IpAddr) -> bool {
+        match ip {
+            IpAddr::V4(v4) => (u32::from(v4) & self.mask()) == (u32::from(self.net) & self.mask()),
+            IpAddr::V6(_) => false,
+        }
+    }
+}
+
+impl fmt::Display for Cidr {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}/{}", self.net, self.prefix)
+    }
+}
+
+/// Bypass set from `[bypass]` in `policy.toml`: which flows stay off the Account plane.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BypassSet {
+    cidrs: Vec<Cidr>,
+    media_udp_ports: Vec<u16>,
+    media_tcp_ports: Vec<u16>,
+}
+
+impl BypassSet {
+    /// Build from the raw policy values.
+    ///
+    /// # Errors
+    /// [`DomainError::Parse`] if any CIDR is invalid.
+    pub fn from_policy(
+        cidrs: &[String],
+        media_udp_ports: &[u16],
+        media_tcp_ports: &[u16],
+    ) -> Result<Self, DomainError> {
+        Ok(Self {
+            cidrs: cidrs
+                .iter()
+                .map(|c| Cidr::parse(c))
+                .collect::<Result<_, _>>()?,
+            media_udp_ports: media_udp_ports.to_vec(),
+            media_tcp_ports: media_tcp_ports.to_vec(),
+        })
+    }
+
+    /// Bypass networks, in policy order.
+    #[must_use]
+    pub fn cidrs(&self) -> &[Cidr] {
+        &self.cidrs
+    }
+
+    /// Media UDP ports.
+    #[must_use]
+    pub fn media_udp_ports(&self) -> &[u16] {
+        &self.media_udp_ports
+    }
+
+    /// Media TCP ports.
+    #[must_use]
+    pub fn media_tcp_ports(&self) -> &[u16] {
+        &self.media_tcp_ports
+    }
+
+    /// Classify a flow: bypass CIDR → Control, else media port → Media, else Account.
+    #[must_use]
+    pub fn plane_of(&self, dst: IpAddr, proto: Proto, port: u16) -> Plane {
+        if self.cidrs.iter().any(|c| c.contains(dst)) {
+            return Plane::Control;
+        }
+        let media = match proto {
+            Proto::Udp => &self.media_udp_ports,
+            Proto::Tcp => &self.media_tcp_ports,
+        };
+        if media.contains(&port) {
+            Plane::Media
+        } else {
+            Plane::Account
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -67,5 +200,99 @@ mod tests {
             quarantine(QuarantineScope::Media, &acc()).unwrap_err(),
             QuarantineError::ProtectedPlane
         );
+    }
+
+    use std::net::IpAddr;
+
+    fn set() -> BypassSet {
+        BypassSet::from_policy(
+            &[
+                "100.64.0.0/10".into(),
+                "192.168.0.0/16".into(),
+                "10.0.0.0/8".into(),
+            ],
+            &[9000],
+            &[1935],
+        )
+        .unwrap()
+    }
+
+    fn ip(s: &str) -> IpAddr {
+        s.parse().unwrap()
+    }
+
+    #[test]
+    fn tailscale_cidr_is_control() {
+        assert_eq!(
+            set().plane_of(ip("100.101.102.103"), Proto::Tcp, 443),
+            Plane::Control
+        );
+        assert_eq!(
+            set().plane_of(ip("100.128.0.1"), Proto::Tcp, 443),
+            Plane::Account
+        );
+    }
+
+    #[test]
+    fn lan_cidrs_are_control() {
+        assert_eq!(
+            set().plane_of(ip("192.168.1.10"), Proto::Udp, 53),
+            Plane::Control
+        );
+        assert_eq!(
+            set().plane_of(ip("10.255.0.1"), Proto::Tcp, 22),
+            Plane::Control
+        );
+    }
+
+    #[test]
+    fn media_ports_are_media() {
+        assert_eq!(
+            set().plane_of(ip("8.8.8.8"), Proto::Udp, 9000),
+            Plane::Media
+        );
+        assert_eq!(
+            set().plane_of(ip("8.8.8.8"), Proto::Tcp, 1935),
+            Plane::Media
+        );
+        assert_eq!(
+            set().plane_of(ip("8.8.8.8"), Proto::Tcp, 9000),
+            Plane::Account
+        );
+    }
+
+    #[test]
+    fn other_traffic_is_account() {
+        assert_eq!(
+            set().plane_of(ip("1.1.1.1"), Proto::Tcp, 443),
+            Plane::Account
+        );
+        assert_eq!(
+            set().plane_of(ip("2606:4700::1111"), Proto::Udp, 9000),
+            Plane::Media
+        );
+    }
+
+    #[test]
+    fn cidr_wins_over_media_port() {
+        assert_eq!(
+            set().plane_of(ip("192.168.0.5"), Proto::Udp, 9000),
+            Plane::Control
+        );
+    }
+
+    #[test]
+    fn bad_cidr_is_err() {
+        for bad in ["10.0.0.0", "10.0.0.0/33", "300.0.0.0/8", "fe80::/10"] {
+            assert!(
+                BypassSet::from_policy(&[bad.to_string()], &[], &[]).is_err(),
+                "{bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn cidr_display_roundtrip() {
+        assert_eq!(set().cidrs()[0].to_string(), "100.64.0.0/10");
     }
 }

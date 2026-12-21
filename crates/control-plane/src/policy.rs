@@ -2,6 +2,8 @@
 // TODO(wave2): policy_loader.rs — load, validate and hot-reload policy.toml.
 
 use ipplane_domain::canary::CanaryPolicy;
+use ipplane_domain::error::DomainError;
+use ipplane_domain::quarantine::BypassSet;
 
 /// `[blast]` section.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
@@ -69,6 +71,18 @@ pub enum PolicyError {
 }
 
 impl Policy {
+    /// Parsed bypass set (CIDRs + media ports) from `[bypass]`.
+    ///
+    /// # Errors
+    /// [`DomainError::Parse`] if a CIDR in `bypass.cidrs` is invalid.
+    pub fn bypass_set(&self) -> Result<BypassSet, DomainError> {
+        BypassSet::from_policy(
+            &self.bypass.cidrs,
+            &self.bypass.media_udp_ports,
+            &self.bypass.media_tcp_ports,
+        )
+    }
+
     /// Check value ranges that the TOML schema cannot express.
     ///
     /// # Errors
@@ -113,5 +127,19 @@ mod tests {
         let mut p = Policy::default();
         p.blast.threshold_pct = 101;
         assert!(p.validate().is_err());
+    }
+
+    #[test]
+    fn policy_bypass_set_from_default() {
+        use ipplane_domain::quarantine::{Plane, Proto};
+        let b = Policy::default().bypass_set().unwrap();
+        assert_eq!(
+            b.plane_of("100.64.0.1".parse().unwrap(), Proto::Tcp, 1),
+            Plane::Control
+        );
+        assert_eq!(
+            b.plane_of("8.8.8.8".parse().unwrap(), Proto::Tcp, 1935),
+            Plane::Media
+        );
     }
 }
