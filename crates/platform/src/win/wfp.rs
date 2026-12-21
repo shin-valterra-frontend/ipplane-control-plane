@@ -173,6 +173,7 @@ pub fn rules_from_names(names: &[String]) -> Vec<RuleDescriptor> {
 pub use sys::{WfpBackend, WfpEngine, WfpError};
 
 #[cfg(windows)]
+#[allow(unsafe_code)] // the only FFI module; every block below carries `// SAFETY:`
 mod sys {
     use std::ffi::c_void;
 
@@ -465,10 +466,10 @@ mod sys {
                     // SAFETY: WFP returned `n` valid filter pointers in `entries`.
                     let f = unsafe { &**entries.add(i) };
                     if f.subLayerKey == sublayer_key() {
-                        // SAFETY: a non-null display name from WFP is a NUL-terminated UTF-16 string.
                         let name = if f.displayData.name.is_null() {
                             String::new()
                         } else {
+                            // SAFETY: a non-null display name from WFP is a NUL-terminated UTF-16 string.
                             unsafe { f.displayData.name.to_string() }.unwrap_or_default()
                         };
                         out.push((f.filterId, name));

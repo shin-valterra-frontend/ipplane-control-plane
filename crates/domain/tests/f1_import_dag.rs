@@ -217,25 +217,57 @@ fn unsafe_only_under_platform_win() {
     assert!(hits.is_empty(), "unsafe outside platform/src/win: {hits:?}");
 }
 
-#[test]
-fn every_unsafe_block_has_safety_comment() {
-    let dir = root().join("crates/platform/src/win");
+fn rs_files(dir: &Path, out: &mut Vec<PathBuf>) {
     for e in std::fs::read_dir(dir).unwrap() {
         let p = e.unwrap().path();
+        if p.is_dir() {
+            rs_files(&p, out);
+        } else if p.extension().is_some_and(|x| x == "rs") {
+            out.push(p);
+        }
+    }
+}
+
+#[test]
+fn every_unsafe_block_has_safety_comment() {
+    let mut files = Vec::new();
+    rs_files(&root().join("crates/platform/src/win"), &mut files);
+    let n = needles();
+    for p in files {
         let text = std::fs::read_to_string(&p).unwrap();
         let lines: Vec<&str> = text.lines().collect();
-        let n = needles();
         for (i, l) in lines.iter().enumerate() {
             let t = l.trim_start();
-            if !t.starts_with("//") && (t.contains(n[0].as_str()) || t.contains(n[1].as_str())) {
-                let window = &lines[i.saturating_sub(4)..i];
+            if !t.starts_with("//") && n.iter().any(|x| t.contains(x.as_str())) {
+                let window = &lines[i.saturating_sub(3)..i];
                 assert!(
                     window.iter().any(|w| w.contains("// SAFETY:")),
-                    "{}:{} unsafe without // SAFETY:",
+                    "{}:{} unsafe without a // SAFETY: comment in the 3 lines above",
                     p.display(),
                     i + 1
                 );
             }
         }
     }
+}
+
+#[test]
+fn platform_denies_unsafe_on_windows_except_ffi_module() {
+    let lib = std::fs::read_to_string(root().join("crates/platform/src/lib.rs")).unwrap();
+    assert!(lib.contains(&["#![cfg_attr(windows, deny(un", "safe_code))]"].concat()));
+    assert!(lib.contains("#![cfg_attr(not(windows), forbid(unsafe_code))]"));
+    let mut files = Vec::new();
+    rs_files(&root().join("crates"), &mut files);
+    let allowed: Vec<_> = files
+        .iter()
+        .filter(|p| {
+            let needle = ["allow(un", "safe_code)"].concat();
+            std::fs::read_to_string(p).unwrap().contains(&needle)
+        })
+        .map(|p| p.to_string_lossy().replace('\\', "/"))
+        .collect();
+    assert!(
+        allowed.len() == 1 && allowed[0].ends_with("platform/src/win/wfp.rs"),
+        "the unsafe-code allow must appear only in win/wfp.rs: {allowed:?}"
+    );
 }

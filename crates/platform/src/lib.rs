@@ -1,6 +1,7 @@
 #![warn(clippy::missing_errors_doc)]
 #![deny(unsafe_op_in_unsafe_fn)]
 #![cfg_attr(not(windows), forbid(unsafe_code))]
+#![cfg_attr(windows, deny(unsafe_code))]
 //! `ipplane-platform`: OS backend trait. `unsafe` is only permitted under `win/` with `// SAFETY:`.
 
 pub mod win;
