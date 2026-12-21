@@ -20,6 +20,15 @@ pub struct CapabilityPolicy {
     pub nonce_ring_size: usize,
 }
 
+impl CapabilityPolicy {
+    /// Lease lifetime in milliseconds: the single source of truth for both the issuer's TTL and
+    /// the verifier's maximum accepted TTL.
+    #[must_use]
+    pub fn lease_ttl_ms(&self) -> u64 {
+        self.lease_ttl_secs.saturating_mul(1_000)
+    }
+}
+
 /// `[bypass]` section: traffic that never goes through the account plane.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
 pub struct BypassPolicy {

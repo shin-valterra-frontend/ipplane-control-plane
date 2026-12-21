@@ -8,6 +8,8 @@ use ipplane_domain::clock::Clock;
 use parking_lot::Mutex;
 use rand_core::{OsRng, RngCore};
 
+use crate::policy::CapabilityPolicy;
+
 /// A signed, expiring permission to switch one capability ON/OFF.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CapabilityLease {
@@ -60,6 +62,12 @@ impl LeaseIssuer {
     #[must_use]
     pub fn new(key: SigningKey, clock: Arc<dyn Clock>, ttl_ms: u64) -> Self {
         Self { key, clock, ttl_ms }
+    }
+
+    /// Issuer whose TTL comes from `[capability]`, matching [`LeaseVerifier::from_policy`].
+    #[must_use]
+    pub fn from_policy(key: SigningKey, clock: Arc<dyn Clock>, policy: &CapabilityPolicy) -> Self {
+        Self::new(key, clock, policy.lease_ttl_ms())
     }
 
     /// Issue a fresh lease with a random nonce.
@@ -116,6 +124,17 @@ impl LeaseVerifier {
                 seen: HashSet::new(),
             }),
         }
+    }
+
+    /// Verifier whose ring size and maximum TTL come from `[capability]`, matching
+    /// [`LeaseIssuer::from_policy`] so the two sides can never disagree on the TTL.
+    #[must_use]
+    pub fn from_policy(
+        key: VerifyingKey,
+        clock: Arc<dyn Clock>,
+        policy: &CapabilityPolicy,
+    ) -> Self {
+        Self::new(key, clock, policy.nonce_ring_size, policy.lease_ttl_ms())
     }
 
     /// Accept a lease once.

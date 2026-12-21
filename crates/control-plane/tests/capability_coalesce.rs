@@ -169,3 +169,26 @@ fn with_max_latency_clamped_to_window() {
         200
     );
 }
+
+#[test]
+fn issuer_and_verifier_share_policy_ttl() {
+    use ipplane_control_plane::policy::Policy;
+    let mut policy = Policy::default();
+    policy.capability.lease_ttl_secs = 5;
+    let clock = ManualClock::new(10_000);
+    let sk = SigningKey::generate(&mut OsRng);
+    let vk = sk.verifying_key();
+    let i = LeaseIssuer::from_policy(sk, Arc::new(clock.clone()), &policy.capability);
+    let v = LeaseVerifier::from_policy(vk, Arc::new(clock.clone()), &policy.capability);
+    let l = i.issue("a", "media", true);
+    assert_eq!(l.exp_unix_ms, 15_000);
+    assert_eq!(v.verify(&l), Ok(()));
+    clock.advance(5_000);
+    assert_eq!(v.verify(&i.issue("a", "media", false)), Ok(()));
+}
+
+#[test]
+fn default_policy_ttl_is_3s() {
+    use ipplane_control_plane::policy::Policy;
+    assert_eq!(Policy::default().capability.lease_ttl_ms(), 3_000);
+}
