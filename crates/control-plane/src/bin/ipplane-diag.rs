@@ -1,0 +1,123 @@
+//! `ipplane-diag` (Wave 1.1): read-only diagnostic. Loads `policy.toml` and `docs/accounts.yaml`,
+//! runs the tag sweep against the backend, and prints the guards in force.
+//!
+//! Usage: `ipplane-diag [REPO_ROOT]` (default `.`).
+
+#![forbid(unsafe_code)]
+
+use std::fmt::Write as _;
+use std::path::Path;
+
+use ipplane_control_plane::policy::Policy;
+use ipplane_domain::accounts_loader::{load_accounts, Account};
+use ipplane_domain::lease::ensure_flippable;
+use ipplane_domain::sweep::{sweep_by_tag, TAG_PREFIX};
+use ipplane_platform::{InMemoryBackend, PlatformBackend};
+
+/// Human-readable status report.
+fn render(policy: &Policy, accounts: &[Account], swept: &[String]) -> String {
+    let mut out = String::new();
+    let c = &policy.capability;
+    let _ = writeln!(
+        out,
+        "policy: lease_ttl={}s coalesce={}ms nonce_ring={} blast_threshold={}% canary_brakes={}/{}/{}",
+        c.lease_ttl_secs,
+        c.coalesce_window_ms,
+        c.nonce_ring_size,
+        policy.blast.threshold_pct,
+        policy.canary.hits_1_brake,
+        policy.canary.hits_2_brake,
+        policy.canary.hits_3_brake,
+    );
+    let _ = writeln!(out, "bypass: {}", policy.bypass.cidrs.join(", "));
+    let _ = writeln!(out, "accounts: {}", accounts.len());
+    for a in accounts {
+        let guard = if ensure_flippable(a).is_err() {
+            "IMMUTABLE_ISLAND"
+        } else {
+            "flippable (same region, other ASN)"
+        };
+        let _ = writeln!(
+            out,
+            "  {:<12} {:?} asn={:<6} {}",
+            a.id.0, a.region, a.asn.0, guard
+        );
+    }
+    if swept.is_empty() {
+        let _ = writeln!(out, "zombies swept: 0");
+    } else {
+        let _ = writeln!(out, "zombies swept: {} [{}]", swept.len(), swept.join(", "));
+    }
+    out
+}
+
+/// Load configuration under `root` and produce the report.
+fn run(root: &Path) -> Result<String, String> {
+    let policy_text = std::fs::read_to_string(root.join("policy.toml"))
+        .map_err(|e| format!("policy.toml: {e}"))?;
+    let policy: Policy = toml::from_str(&policy_text).map_err(|e| format!("policy.toml: {e}"))?;
+    let accounts = load_accounts(&root.join("docs/accounts.yaml"))
+        .map_err(|e| format!("accounts.yaml: {e}"))?;
+    // Wave 1: no WFP backend yet; an empty in-memory backend stands in (real sweep in Wave 2).
+    let backend = InMemoryBackend::new(Vec::new());
+    let mut live = backend.enumerate_tagged(TAG_PREFIX)?;
+    let swept = sweep_by_tag(&mut live, &[]);
+    Ok(render(&policy, &accounts, &swept))
+}
+
+fn main() {
+    let root = std::env::args().nth(1).unwrap_or_else(|| ".".into());
+    match run(Path::new(&root)) {
+        Ok(report) => print!("{report}"),
+        Err(e) => {
+            eprintln!("ipplane-diag: {e}");
+            std::process::exit(1);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ipplane_domain::accounts_loader::parse_accounts;
+
+    fn accounts() -> Vec<Account> {
+        parse_accounts(include_str!("../../../../docs/accounts.yaml")).unwrap()
+    }
+
+    #[test]
+    fn report_marks_uk_island() {
+        let out = render(&Policy::default(), &accounts(), &[]);
+        let uk = out.lines().find(|l| l.contains("acc_uk_01")).unwrap();
+        assert!(uk.contains("IMMUTABLE_ISLAND"), "{uk}");
+        let us = out.lines().find(|l| l.contains("acc_us_01")).unwrap();
+        assert!(us.contains("flippable"), "{us}");
+    }
+
+    #[test]
+    fn report_shows_policy_guards() {
+        let out = render(&Policy::default(), &[], &[]);
+        assert!(out.contains("lease_ttl=3s"));
+        assert!(out.contains("coalesce=200ms"));
+        assert!(out.contains("blast_threshold=10%"));
+        assert!(out.contains("zombies swept: 0"));
+    }
+
+    #[test]
+    fn report_lists_swept_zombies() {
+        let out = render(&Policy::default(), &[], &["z1".to_string()]);
+        assert!(out.contains("zombies swept: 1 [z1]"));
+    }
+
+    #[test]
+    fn run_on_repo_root_succeeds() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let out = run(&root).unwrap();
+        assert!(out.contains("accounts: 5"));
+    }
+
+    #[test]
+    fn run_on_missing_root_is_err() {
+        assert!(run(std::path::Path::new("no/such/dir")).is_err());
+    }
+}

@@ -90,3 +90,9 @@ SKIP — `cargo-llvm-cov` chưa cài trên máy. Để đo: `rustup component ad
 - #11 Decision registry tooling. Wave 2+.
 - UI thật (Tauri) dùng `ui::state::UiState`. Wave 2+.
 - Wave 1.1 (đã duyệt, commit riêng): `crates/control-plane/src/bin/ipplane-diag.rs`.
+
+## Phụ lục — Wave 1.1 (commit riêng, đã duyệt theo Option B)
+
+- Thêm `crates/control-plane/src/bin/ipplane-diag.rs`: đọc `policy.toml` + `docs/accounts.yaml`, chạy `sweep_by_tag`, in guard đang có hiệu lực. Chạy: `cargo run -p ipplane-control-plane --bin ipplane-diag -- .`
+- Sau Wave 1.1, cây `.rs` = 36 file của §4 + đúng 1 file bổ sung này; `rs_tree_matches_f1` đã cập nhật danh sách. AC-4 của Wave 1 (đo ở commit `a5149f2`) vẫn khớp 100%.
+- Test: 116 passed (thêm 5 test của CLI), `scripts/verify.sh` → `✅ ALL CHECKS PASSED`.
