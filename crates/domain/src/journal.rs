@@ -89,7 +89,9 @@ impl Journal {
     }
 
     /// Read every complete record. A truncated final record (crash mid-append) is ignored;
-    /// a CRC mismatch on a record followed by more data is reported as corruption.
+    /// a CRC mismatch on a record followed by more data is reported as corruption, and so is a
+    /// record whose CRC matches but whose body is not valid JSON (the bytes were written whole,
+    /// so this is not a torn write), even when it is the final record.
     ///
     /// # Errors
     /// Returns [`DomainError::Io`] on read failure and [`DomainError::Corrupt`] for a damaged record.

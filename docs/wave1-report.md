@@ -116,3 +116,16 @@ Sau sửa: 123 passed, 0 failed; `scripts/verify.sh` → `✅ ALL CHECKS PASSED`
 - **Dep workspace chưa dùng (dọn đầu Wave 2):** `tokio`, `bytes`, `tracing-subscriber` — đang giữ vì bảng §3 bắt buộc, lint `unused_workspace_dependencies` tạm `allow` trong `Cargo.toml`.
 - **Bypass CIDR / cổng media** (`[bypass]` trong `policy.toml`) mới chỉ được nạp vào `Policy`, chưa có code nào áp dụng lên filter; cần nối vào WFP backend ở Wave 2.
 - Minor còn lại: `threshold_pct = 0` luôn Escalate; `Coalescer` không phát khi toggle liên tục < 200ms; lease chưa giới hạn `exp - now`.
+
+## Phụ lục — Wave 2: nợ đã trả (nhánh `wave2-debt`)
+
+| # | Nợ | Trạng thái | Test |
+|---|---|---|---|
+| 1 | Dep thừa `tokio`, `bytes`, `tracing-subscriber` | Đã xoá khỏi workspace; lint dep thừa trở về mặc định | `workspace_has_no_unused_runtime_deps` |
+| 2 | Bypass CIDR / cổng media chưa áp | `BypassSet` phân loại flow → Control/Media/Account; blast cap chỉ đếm Account; platform sinh rule `ipplane-ctl-*` / `ipplane-media-*`; `Policy::bypass_set()` | 7 test domain, 2 platform, 1 control-plane |
+| 3 | `threshold_pct = 0` luôn Escalate | 0 người chết → luôn Ok; `Policy::validate` từ chối ngoài 1..=100 | `blast_zero_dead_always_ok`, `validate_*` |
+| 4 | Coalescer không phát khi toggle liên tục | Trần độ trễ mặc định 5 × window (1000ms) | `coalescer_flushes_continuous_burst_at_max_latency` |
+| 5 | Lease không giới hạn `exp - now` | `LeaseError::TtlTooLong` khi `exp - now > max_ttl` (3000ms) | `lease_with_far_future_exp_rejected` |
+| 6 | Journal: CRC đúng nhưng JSON hỏng | Đã ghi tài liệu ở doc `Journal::replay` + `scan` | — |
+
+Còn lại cho Wave 2 chính: WFP backend thật áp các rule bypass, `policy_loader.rs` đầy đủ, #8 #9 #12 #15.
