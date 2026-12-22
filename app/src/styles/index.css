@@ -1,0 +1,42 @@
+@import "tailwindcss";
+@import "@fontsource-variable/inter";
+@import "@fontsource-variable/jetbrains-mono";
+
+:root {
+  --window-bg: #0E131A; --card-bg: #131922; --sub-row-bg: #10161F;
+  --elevated-pill: #17202C; --canvas-bg: #0A0D12;
+  --border: rgba(148,163,184,.16); --border-sub: rgba(148,163,184,.10); --border-strong: rgba(148,163,184,.20);
+  --window-border: rgba(255,255,255,.12);
+  --text: #F1F5F9; --text-2: #94A3B8; --text-3: #64748B;
+  --healthy: #22C55E; --warning: #F59E0B; --tailscale: #3B82F6; --bypass: #6366F1;
+  --danger: #EF4444; --cyan: #38BDF8; --purple: #A855F7;
+  --font-sans: "Inter Variable", Inter, system-ui, sans-serif;
+  --font-mono: "JetBrains Mono Variable", "JetBrains Mono", ui-monospace, monospace;
+}
+html, body, #root { height: 100%; margin: 0; background: var(--canvas-bg); }
+body { font-family: var(--font-sans); color: var(--text); -webkit-font-smoothing: antialiased; }
+.mono { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
+.label { white-space: nowrap; font-size: 10px; letter-spacing: .08em; text-transform: uppercase; color: var(--text-3); }
+button { font: inherit; color: inherit; cursor: pointer; }
+button:focus-visible { outline: 1px solid var(--cyan); outline-offset: 1px; }
+
+.window {
+  width: 680px; height: 920px; box-sizing: border-box; overflow: hidden;
+  border-radius: 16px; border: 1px solid var(--window-border);
+  background: radial-gradient(circle at 100% 0%, #13222B, transparent 45%), var(--canvas-bg);
+  padding: 16px; display: flex; flex-direction: column; gap: 12px;
+}
+.window.mini { width: 320px; height: 56px; padding: 0; }
+.card { background: var(--card-bg); border: 1px solid var(--border); border-radius: 12px; }
+.pill {
+  height: 26px; padding: 0 10px; border-radius: 6px; box-sizing: border-box;
+  display: inline-flex; align-items: center; gap: 6px; font-size: 11px; white-space: nowrap;
+  background: var(--elevated-pill); border: 1px solid var(--border);
+}
+.dot { width: 6px; height: 6px; border-radius: 50%; display: inline-block; }
+.btn { height: 30px; padding: 0 12px; border-radius: 8px; font-size: 12px; font-weight: 600;
+  background: transparent; border: 1px solid var(--border-strong); }
+.btn.primary { background: var(--cyan); color: #04121c; border-color: var(--cyan); }
+.icon-btn { width: 28px; height: 28px; border-radius: 6px; background: transparent; border: 0;
+  display: inline-flex; align-items: center; justify-content: center; color: var(--text-2); }
+.icon-btn:hover { background: var(--elevated-pill); }

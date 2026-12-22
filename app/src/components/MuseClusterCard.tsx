@@ -1,0 +1,27 @@
+import { Sparkles } from "lucide-react";
+import type { FleetSnapshot } from "../api/types";
+import { vi } from "../i18n/vi";
+
+export function MuseClusterCard({ s }: { s: FleetSnapshot["muse"] }) {
+  const pct = (s.healthy / s.total) * 100;
+  return (
+    <section>
+      <div className="label" style={{ marginBottom: 6 }}>{vi.museLabel}</div>
+      <div className="card" style={{ position: "relative", padding: "12px 14px 12px 17px",
+        display: "flex", alignItems: "center", gap: 12, overflow: "hidden" }}>
+        <span style={{ position: "absolute", left: 0, top: 0, bottom: 0, width: 3, background: "var(--cyan)" }} />
+        <Sparkles size={18} color="var(--cyan)" />
+        <span style={{ fontSize: 12, fontWeight: 600, flex: 1 }}>{vi.museTitle}</span>
+        <div style={{ width: 100, height: 6, borderRadius: 3, background: "var(--elevated-pill)" }}>
+          <div style={{ width: `${pct}%`, height: "100%", borderRadius: 3, background: "var(--healthy)" }} />
+        </div>
+        <span className="mono" style={{ fontSize: 11, color: "var(--healthy)" }}>
+          {vi.healthy} · {s.healthy}/{s.total}
+        </span>
+        <select aria-label={vi.batch} defaultValue={s.batch} className="mono pill" style={{ color: "var(--text)" }}>
+          {s.batches.map((b) => <option key={b}>{b}</option>)}
+        </select>
+      </div>
+    </section>
+  );
+}
