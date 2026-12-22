@@ -18,7 +18,7 @@ use tauri::{LogicalSize, Manager, PhysicalPosition, WebviewWindow, WindowEvent};
 use window_state::{ViewMode, WindowSettings};
 
 use ipplane_control_plane::accounts_edit::{self, Applied, EditError, EditRequest};
-use ipplane_control_plane::cli::load_fleet_config;
+use ipplane_control_plane::cli::load_fleet_config_from;
 use ipplane_control_plane::fleet::{proxy_endpoint, FleetPlan};
 use ipplane_control_plane::geo::{
     mismatch_label, normalize, verdict, CachedLookup, CountryLookup, GeoDb, GeoVerdict,
@@ -130,8 +130,15 @@ fn tool(name: &str) -> PathBuf {
     found
 }
 
+/// The accounts file the operator picked (None = `docs/accounts.yaml` under the root).
+static ACCOUNTS_FILE: Mutex<Option<PathBuf>> = Mutex::new(None);
+
+fn accounts_file() -> Option<PathBuf> {
+    ACCOUNTS_FILE.lock().ok().and_then(|g| g.clone())
+}
+
 fn plan() -> Result<FleetPlan, String> {
-    let cfg = load_fleet_config(&root(), &resolve_system)?;
+    let cfg = load_fleet_config_from(&root(), accounts_file().as_deref(), &resolve_system)?;
     FleetPlan::build(&cfg).map_err(|e| e.to_string())
 }
 
@@ -262,6 +269,9 @@ fn get_snapshot(st: tauri::State<AppState>) -> Result<Value, String> {
 fn dry_run(st: tauri::State<AppState>, action: Value) -> Result<Value, String> {
     let p = plan()?;
     let kind = action["kind"].as_str().unwrap_or("");
+    // INFO: which file this preview counts, and how many accounts the result holds
+    let source = accounts_file().unwrap_or_else(|| root().join("docs/accounts.yaml"));
+    let count = p.entries.len();
     let mut lines: Vec<Value> = p
         .render()
         .lines()
@@ -290,6 +300,20 @@ fn dry_run(st: tauri::State<AppState>, action: Value) -> Result<Value, String> {
             .map(str::to_owned)
             .collect()
     };
+    let mut warnings = warnings;
+    warnings.insert(
+        0,
+        format!(
+            "Nguồn: {} — {count} tài khoản (kết quả sau áp preset)",
+            source.display()
+        ),
+    );
+    if kind == "syncPreset" && count < 100 {
+        warnings.insert(
+            1,
+            format!("CẢNH BÁO: file nguồn chỉ có {count} tài khoản, ít hơn 100 mà preset nhắm tới. Chọn file đúng trong Trợ giúp ▸ Cài đặt."),
+        );
+    }
     Ok(json!({
         "ok": issues.is_empty(),
         "lines": lines,
@@ -302,7 +326,11 @@ fn dry_run(st: tauri::State<AppState>, action: Value) -> Result<Value, String> {
 fn start(st: &AppState) -> Result<(), String> {
     let mut g = st.engine.lock().map_err(|e| e.to_string())?;
     if g.is_none() {
-        *g = Some(Engine::spawn(&tool("ipplane"), &root())?);
+        *g = Some(Engine::spawn(
+            &tool("ipplane"),
+            &root(),
+            accounts_file().as_deref(),
+        )?);
     }
     Ok(())
 }
@@ -769,11 +797,40 @@ fn set_tray_on_minimize(
     ensure_tray(&app, on).map_err(|e| e.to_string())
 }
 
+/// Choose the accounts file (empty = back to `docs/accounts.yaml`). It must exist and parse.
+#[tauri::command]
+fn set_accounts_file(
+    app: tauri::AppHandle,
+    st: tauri::State<AppState>,
+    path: String,
+) -> Result<(), String> {
+    let p = path.trim().trim_matches('"');
+    let chosen = if p.is_empty() {
+        None
+    } else {
+        Some(PathBuf::from(p))
+    };
+    if let Some(f) = &chosen {
+        ipplane_domain::accounts_loader::load_accounts(f)
+            .map_err(|e| format!("{}: {e}", f.display()))?;
+    }
+    *ACCOUNTS_FILE.lock().map_err(|e| e.to_string())? = chosen.clone();
+    st.win.lock().map_err(|e| e.to_string())?.accounts_file =
+        chosen.map(|f| f.to_string_lossy().into_owned());
+    persist(&app, &st);
+    Ok(())
+}
+
 fn setup_window(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let handle = app.handle().clone();
     let settings = window_state::load(&settings_file(&handle));
     if let Some(st) = app.try_state::<AppState>() {
         *st.win.lock().map_err(|e| e.to_string())? = settings.clone();
+    }
+    if let Some(f) = &settings.accounts_file {
+        if let Ok(mut g) = ACCOUNTS_FILE.lock() {
+            *g = Some(PathBuf::from(f));
+        }
     }
     if let Some(w) = app.get_webview_window("main") {
         apply_mode(&w, &settings)?;
@@ -854,6 +911,7 @@ fn main() {
             minimize_window,
             close_window,
             set_tray_on_minimize,
+            set_accounts_file,
         ])
         .run(tauri::generate_context!())
         .expect("error while running IppLane app");

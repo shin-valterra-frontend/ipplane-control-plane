@@ -165,7 +165,7 @@ describe("App", () => {
 
   it("restores the remembered mode at start", async () => {
     const api = new MockApi();
-    api.window = { x: 1, y: 2, viewMode: "compact_14", alwaysOnTop: false, trayOnMinimize: false };
+    api.window = { x: 1, y: 2, viewMode: "compact_14", alwaysOnTop: false, trayOnMinimize: false, accountsFile: null };
     render(<App api={api} onClose={() => {}} />);
     await screen.findByRole("region", { name: "Thẻ thu gọn" });
   });
@@ -206,7 +206,7 @@ describe("App", () => {
 
   it("the remembered tray option is shown on start", async () => {
     const api = new MockApi();
-    api.window = { x: null, y: null, viewMode: "full", alwaysOnTop: false, trayOnMinimize: true };
+    api.window = { x: null, y: null, viewMode: "full", alwaysOnTop: false, trayOnMinimize: true, accountsFile: null };
     render(<App api={api} onClose={() => {}} />);
     await screen.findByText("Facebook");
     fireEvent.click(screen.getByRole("button", { name: "Hướng dẫn sử dụng" }));

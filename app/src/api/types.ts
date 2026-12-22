@@ -110,6 +110,7 @@ export interface WindowState {
   viewMode: ViewMode;
   alwaysOnTop: boolean;
   trayOnMinimize: boolean;
+  accountsFile: string | null;
 }
 
 export interface EditPayload {
@@ -171,6 +172,8 @@ export interface FleetApi {
   setAlwaysOnTop(on: boolean): Promise<void>;
   /** Make the `-` button hide to the system tray instead of the taskbar (saved). */
   setTrayOnMinimize(on: boolean): Promise<void>;
+  /** Pick the accounts file to load ("" = the default docs/accounts.yaml). */
+  setAccountsFile(path: string): Promise<void>;
   minimizeWindow(): Promise<void>;
   closeWindow(): Promise<void>;
   /** Ask the endpoint which country the proxy really exits from, through that proxy only. */

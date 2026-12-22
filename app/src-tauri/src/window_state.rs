@@ -45,6 +45,8 @@ pub struct WindowSettings {
     pub always_on_top: bool,
     /// Minimize hides to the system tray instead of the taskbar.
     pub tray_on_minimize: bool,
+    /// Accounts file chosen by the operator instead of `docs/accounts.yaml` under the root.
+    pub accounts_file: Option<String>,
 }
 
 impl Default for WindowSettings {
@@ -55,6 +57,7 @@ impl Default for WindowSettings {
             view_mode: ViewMode::Full,
             always_on_top: false,
             tray_on_minimize: false,
+            accounts_file: None,
         }
     }
 }
@@ -106,16 +109,13 @@ pub fn is_visible(pos: (i32, i32), size: (u32, u32), monitors: &[Rect]) -> bool 
 /// Move `pos` so the whole window of `size` lies inside the monitor that holds most of it (or the
 /// first monitor when none does). A window that is mostly off-screen is pulled fully back.
 pub fn clamp_into(pos: (i32, i32), size: (u32, u32), monitors: &[Rect]) -> (i32, i32) {
-    let Some(&(mx, my, mw, mh)) = monitors
-        .iter()
-        .max_by_key(|&&(mx, my, mw, mh)| {
-            let ox = (i64::from(pos.0) + i64::from(size.0)).min(i64::from(mx) + i64::from(mw))
-                - i64::from(pos.0).max(i64::from(mx));
-            let oy = (i64::from(pos.1) + i64::from(size.1)).min(i64::from(my) + i64::from(mh))
-                - i64::from(pos.1).max(i64::from(my));
-            ox.max(0) * oy.max(0)
-        })
-    else {
+    let Some(&(mx, my, mw, mh)) = monitors.iter().max_by_key(|&&(mx, my, mw, mh)| {
+        let ox = (i64::from(pos.0) + i64::from(size.0)).min(i64::from(mx) + i64::from(mw))
+            - i64::from(pos.0).max(i64::from(mx));
+        let oy = (i64::from(pos.1) + i64::from(size.1)).min(i64::from(my) + i64::from(mh))
+            - i64::from(pos.1).max(i64::from(my));
+        ox.max(0) * oy.max(0)
+    }) else {
         return pos;
     };
     let fit = |p: i32, s: u32, m: i32, ms: u32| {
@@ -170,6 +170,7 @@ mod tests {
             view_mode: ViewMode::Compact14,
             always_on_top: true,
             tray_on_minimize: true,
+            accounts_file: Some("D:\\x\\a.yaml".into()),
         };
         save(&f, &s).unwrap();
         assert_eq!(load(&f), s);

@@ -86,7 +86,7 @@ export class MockApi implements FleetApi {
   forceIssues: string[] = [];
   failNext: string | null = null;
   windowCalls: string[] = [];
-  window: WindowState = { x: null, y: null, viewMode: "full", alwaysOnTop: false, trayOnMinimize: false };
+  window: WindowState = { x: null, y: null, viewMode: "full", alwaysOnTop: false, trayOnMinimize: false, accountsFile: null };
   edits: EditPayload[] = [];
   undone = 0;
   /** Test hook: make every edit preview report these blocking reasons. */
@@ -128,6 +128,7 @@ export class MockApi implements FleetApi {
   async getWindowState(): Promise<WindowState> { return { ...this.window }; }
   async setViewMode(mode: ViewMode): Promise<void> { this.windowCalls.push(`setViewMode:${mode}`); this.window.viewMode = mode; }
   async setAlwaysOnTop(on: boolean): Promise<void> { this.windowCalls.push(`setAlwaysOnTop:${on}`); this.window.alwaysOnTop = on; }
+  async setAccountsFile(path: string): Promise<void> { this.windowCalls.push(`setAccountsFile:${path}`); this.window.accountsFile = path.trim() || null; }
   async setTrayOnMinimize(on: boolean): Promise<void> { this.windowCalls.push(`setTrayOnMinimize:${on}`); this.window.trayOnMinimize = on; }
   async minimizeWindow(): Promise<void> { this.windowCalls.push("minimize"); }
   async closeWindow(): Promise<void> { this.windowCalls.push("close"); }

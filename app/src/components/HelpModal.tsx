@@ -1,12 +1,16 @@
+import { useState } from "react";
 import { vi } from "../i18n/vi";
 
 interface Props {
   trayOnMinimize: boolean;
   onToggleTray(on: boolean): void;
+  accountsFile: string | null;
+  onSetAccountsFile(path: string): void;
   onClose(): void;
 }
 
-export function HelpModal({ trayOnMinimize, onToggleTray, onClose }: Props) {
+export function HelpModal({ trayOnMinimize, onToggleTray, accountsFile, onSetAccountsFile, onClose }: Props) {
+  const [file, setFile] = useState(accountsFile ?? "");
   return (
     <div role="dialog" aria-modal="true" aria-label={vi.helpTitle}
       style={{ position: "absolute", inset: 0, background: "rgba(10,13,18,.82)", display: "grid", placeItems: "center", zIndex: 20 }}>
@@ -24,6 +28,16 @@ export function HelpModal({ trayOnMinimize, onToggleTray, onClose }: Props) {
               justifyContent: trayOnMinimize ? "flex-end" : "flex-start" }}>
             <span style={{ width: 18, height: 18, borderRadius: "50%", background: "#F1F5F9" }} />
           </button>
+        </div>
+        <div style={{ margin: "10px 0 4px" }}>
+          <div style={{ fontSize: 13, fontWeight: 600 }}>{vi.accountsFileLabel}</div>
+          <div style={{ fontSize: 11, color: "var(--text-2)" }}>{vi.accountsFileHint}</div>
+          <div style={{ display: "flex", gap: 6, marginTop: 6 }}>
+            <input aria-label={vi.accountsFileLabel} value={file} onChange={(e) => setFile(e.target.value)}
+              placeholder="docs\\accounts.yaml" className="mono"
+              style={{ flex: 1, background: "var(--elevated-pill)", color: "var(--text)", border: "1px solid var(--border-strong)", borderRadius: 6, padding: "4px 8px", fontSize: 12 }} />
+            <button className="btn" onClick={() => onSetAccountsFile(file)}>{vi.accountsFileApply}</button>
+          </div>
         </div>
         <div className="label" style={{ marginTop: 14 }}>{vi.helpTitle}</div>
         {vi.helpSections.map(([h, body]) => (

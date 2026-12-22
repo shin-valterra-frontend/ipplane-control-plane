@@ -80,7 +80,7 @@ describe("fleet store", () => {
   });
 
   it("restores the remembered view mode and pin on start", async () => {
-    ctx.api.window = { x: 10, y: 20, viewMode: "compact_14", alwaysOnTop: true, trayOnMinimize: false };
+    ctx.api.window = { x: 10, y: 20, viewMode: "compact_14", alwaysOnTop: true, trayOnMinimize: false, accountsFile: null };
     await ctx.store.getState().loadWindowState();
     expect(ctx.store.getState().viewMode).toBe("compact_14");
     expect(ctx.store.getState().alwaysOnTop).toBe(true);
@@ -90,9 +90,16 @@ describe("fleet store", () => {
     await ctx.store.getState().setTrayOnMinimize(true);
     expect(ctx.api.windowCalls).toContain("setTrayOnMinimize:true");
     expect(ctx.store.getState().trayOnMinimize).toBe(true);
-    ctx.api.window = { x: null, y: null, viewMode: "full", alwaysOnTop: false, trayOnMinimize: false };
+    ctx.api.window = { x: null, y: null, viewMode: "full", alwaysOnTop: false, trayOnMinimize: false, accountsFile: null };
     await ctx.store.getState().loadWindowState();
     expect(ctx.store.getState().trayOnMinimize).toBe(false);
+  });
+
+  it("the chosen accounts file is sent to the backend and mirrored in state", async () => {
+    await ctx.store.getState().setAccountsFile('  "D:\\lab\\100.yaml" ');
+    expect(ctx.api.windowCalls).toContain('setAccountsFile:  "D:\\lab\\100.yaml" ');
+    await ctx.store.getState().setAccountsFile("");
+    expect(ctx.store.getState().accountsFile).toBeNull();
   });
 
   it("minimize and pin go to the window layer", async () => {

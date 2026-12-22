@@ -18,6 +18,7 @@ export function App({ api, onClose }: { api: FleetApi; onClose?: () => void }) {
   const viewMode = useFleet(store, (x) => x.viewMode);
   const pinned = useFleet(store, (x) => x.alwaysOnTop);
   const tray = useFleet(store, (x) => x.trayOnMinimize);
+  const accountsFile = useFleet(store, (x) => x.accountsFile);
   const modal = useFleet(store, (x) => x.modal);
   const editor = useFleet(store, (x) => x.editor);
   const error = useFleet(store, (x) => x.error);
@@ -72,7 +73,7 @@ export function App({ api, onClose }: { api: FleetApi; onClose?: () => void }) {
       )}
       {error && <div role="alert" className="mono" style={{ fontSize: 11, color: "var(--danger)" }}>{vi.errorPrefix}: {error}</div>}
       {help && !compact && (
-        <HelpModal trayOnMinimize={tray} onToggleTray={(on) => void st.setTrayOnMinimize(on)} onClose={() => setHelp(false)} />
+        <HelpModal trayOnMinimize={tray} onToggleTray={(on) => void st.setTrayOnMinimize(on)} accountsFile={accountsFile} onSetAccountsFile={(p) => void st.setAccountsFile(p)} onClose={() => setHelp(false)} />
       )}
       {editor && !compact && (
         <EditAccountModal editor={editor} loadPool={loadPool}

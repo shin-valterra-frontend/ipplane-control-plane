@@ -28,6 +28,7 @@ export interface FleetState {
   viewMode: ViewMode;
   alwaysOnTop: boolean;
   trayOnMinimize: boolean;
+  accountsFile: string | null;
   editor: EditorState | null;
   load(): Promise<void>;
   loadWindowState(): Promise<void>;
@@ -38,6 +39,7 @@ export interface FleetState {
   setViewMode(mode: ViewMode): Promise<void>;
   setAlwaysOnTop(on: boolean): Promise<void>;
   setTrayOnMinimize(on: boolean): Promise<void>;
+  setAccountsFile(path: string): Promise<void>;
   minimize(): Promise<void>;
   probe(id: string): Promise<void>;
   openEditor(account: AccountDetail): void;
@@ -58,6 +60,7 @@ export function createFleetStore(api: FleetApi) {
     viewMode: "full",
     alwaysOnTop: false,
     trayOnMinimize: false,
+    accountsFile: null,
     editor: null,
 
     async load() {
@@ -71,7 +74,7 @@ export function createFleetStore(api: FleetApi) {
     async loadWindowState() {
       try {
         const w = await api.getWindowState();
-        set({ viewMode: w.viewMode, alwaysOnTop: w.alwaysOnTop, trayOnMinimize: w.trayOnMinimize });
+        set({ viewMode: w.viewMode, alwaysOnTop: w.alwaysOnTop, trayOnMinimize: w.trayOnMinimize, accountsFile: w.accountsFile ?? null });
       } catch (e) {
         set({ error: msg(e) });
       }
@@ -127,6 +130,15 @@ export function createFleetStore(api: FleetApi) {
       try {
         await api.setAlwaysOnTop(on);
         set({ alwaysOnTop: on });
+      } catch (e) {
+        set({ error: msg(e) });
+      }
+    },
+
+    async setAccountsFile(path) {
+      try {
+        await api.setAccountsFile(path);
+        set({ accountsFile: path.trim() || null });
       } catch (e) {
         set({ error: msg(e) });
       }

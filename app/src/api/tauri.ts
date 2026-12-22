@@ -15,6 +15,7 @@ export class TauriApi implements FleetApi {
   setViewMode(mode: ViewMode) { return invoke<void>("set_view_mode", { mode }); }
   setAlwaysOnTop(on: boolean) { return invoke<void>("set_always_on_top_pref", { on }); }
   setTrayOnMinimize(on: boolean) { return invoke<void>("set_tray_on_minimize", { on }); }
+  setAccountsFile(path: string) { return invoke<void>("set_accounts_file", { path }); }
   minimizeWindow() { return invoke<void>("minimize_window"); }
   closeWindow() { return invoke<void>("close_window"); }
   probeAccount(id: string) { return invoke<ProbeOutcome>("probe_account", { id }); }
