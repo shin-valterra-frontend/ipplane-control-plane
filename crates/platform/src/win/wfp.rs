@@ -5,6 +5,7 @@
 
 use std::net::IpAddr;
 
+use ipplane_domain::killswitch::KillPlan;
 use ipplane_domain::quarantine::{BypassSet, Plane};
 use ipplane_domain::snapshot::RuleDescriptor;
 
@@ -63,6 +64,10 @@ pub enum WfpMatch {
         port: u16,
         side: PortSide,
     },
+    /// Exact IPv4 endpoint (remote address /32 and remote port, any protocol): one account lane.
+    LaneV4 { addr: u32, port: u16 },
+    /// Exact IPv6 endpoint (remote address /128 and remote port, any protocol).
+    LaneV6 { addr: [u8; 16], port: u16 },
 }
 
 /// What a matching connection gets. Bypass planning only ever produces `Permit`; `Block` exists
@@ -186,6 +191,99 @@ pub fn filter_specs(bypass: &BypassSet) -> Vec<WfpFilterSpec> {
     out
 }
 
+/// Safety rail violated by a filter list; `install` refuses such lists.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RailError {
+    /// A PERMIT appears after a BLOCK: the bypass must be in place before anything is blocked.
+    BlockBeforePermit,
+    /// A BLOCK has no address-based (Control) PERMIT on its layer to protect Tailscale/LAN.
+    NoControlPermit,
+    /// A BLOCK is at least as heavy as the lightest PERMIT and could override the bypass.
+    BlockOutranksPermit,
+}
+
+impl RailError {
+    fn op(self) -> &'static str {
+        match self {
+            Self::BlockBeforePermit => "rail: PERMIT must precede every BLOCK",
+            Self::NoControlPermit => "rail: every BLOCK needs a Control PERMIT on its layer",
+            Self::BlockOutranksPermit => "rail: BLOCK weight must be below every PERMIT",
+        }
+    }
+}
+
+/// Check the kill-switch safety rails. A permit-only list is always fine.
+///
+/// # Errors
+/// The first violated [`RailError`].
+pub fn validate_rails(specs: &[WfpFilterSpec]) -> Result<(), RailError> {
+    let Some(first_block) = specs.iter().position(|s| s.action == WfpAction::Block) else {
+        return Ok(());
+    };
+    if specs[first_block..]
+        .iter()
+        .any(|s| s.action == WfpAction::Permit)
+    {
+        return Err(RailError::BlockBeforePermit);
+    }
+    let min_permit = specs
+        .iter()
+        .filter(|s| s.action == WfpAction::Permit)
+        .map(|s| s.weight)
+        .min();
+    for b in specs.iter().filter(|s| s.action == WfpAction::Block) {
+        let covered = specs.iter().any(|p| {
+            p.action == WfpAction::Permit
+                && p.layer == b.layer
+                && matches!(
+                    p.matcher,
+                    WfpMatch::RemoteV4 { .. } | WfpMatch::RemoteV6 { .. }
+                )
+        });
+        if !covered {
+            return Err(RailError::NoControlPermit);
+        }
+        if min_permit.is_some_and(|m| b.weight >= m) {
+            return Err(RailError::BlockOutranksPermit);
+        }
+    }
+    Ok(())
+}
+
+/// Bypass PERMITs first, then one outbound BLOCK per lane (V4 or V6 connect layer).
+#[must_use]
+pub fn kill_specs(bypass: &BypassSet, plan: &KillPlan) -> Vec<WfpFilterSpec> {
+    let mut out = filter_specs(bypass);
+    let acct = FilterPriority::Account;
+    for b in &plan.blocks {
+        let tag = acct.tag(&format!("kill-{}", b.account.0));
+        let (layer, matcher) = match b.ip {
+            IpAddr::V4(v4) => (
+                WfpLayer::AuthConnectV4,
+                WfpMatch::LaneV4 {
+                    addr: u32::from(v4),
+                    port: b.port,
+                },
+            ),
+            IpAddr::V6(v6) => (
+                WfpLayer::AuthConnectV6,
+                WfpMatch::LaneV6 {
+                    addr: v6.octets(),
+                    port: b.port,
+                },
+            ),
+        };
+        out.push(WfpFilterSpec {
+            name: format!("{tag}@{}", layer.suffix()),
+            layer,
+            matcher,
+            weight: b.weight,
+            action: WfpAction::Block,
+        });
+    }
+    out
+}
+
 /// Recover the rule a filter name was built from; `None` for filters IppLane does not own.
 #[must_use]
 pub fn rule_of(name: &str) -> Option<RuleDescriptor> {
@@ -213,12 +311,18 @@ pub fn rules_from_names(names: &[String]) -> Vec<RuleDescriptor> {
 }
 
 #[cfg(windows)]
-pub use sys::{WfpBackend, WfpEngine, WfpError};
+pub use sys::{WfpBackend, WfpEngine, WfpError, WfpKill};
 
 #[cfg(windows)]
 #[allow(unsafe_code)] // the only FFI module; every block below carries `// SAFETY:`
 mod sys {
     use std::ffi::c_void;
+    use std::sync::Arc;
+    use std::thread::JoinHandle;
+    use std::time::Duration;
+
+    use ipplane_domain::clock::Clock;
+    use ipplane_domain::killswitch::DeadMan;
 
     use ipplane_domain::snapshot::{RuleDescriptor, Snapshot, SnapshotStore};
     use parking_lot::Mutex;
@@ -243,7 +347,7 @@ mod sys {
     use windows::Win32::System::Rpc::RPC_C_AUTHN_WINNT;
 
     use super::{
-        rules_from_names, PortSide, WfpAction, WfpFilterSpec, WfpLayer, WfpMatch,
+        rules_from_names, validate_rails, PortSide, WfpAction, WfpFilterSpec, WfpLayer, WfpMatch,
         IPPLANE_SUBLAYER_GUID,
     };
     use crate::PlatformBackend;
@@ -354,17 +458,19 @@ mod sys {
             Self::open(0)
         }
 
-        /// Install `specs` in a new IppLane sublayer, atomically. Allowed once
+        /// Install `specs` in a new IppLane sublayer, atomically. The kill-switch rails
+        /// ([`validate_rails`]) are enforced here, not left to callers. Allowed once
         /// per session, only on a dynamic session, and only while no other session owns the
         /// IppLane sublayer, so filters can never outlive their owner or be duplicated.
         ///
         /// # Errors
-        /// [`WfpError`] (refused) on a static session, on a second call, or when another session
+        /// [`WfpError`] (refused) on a static session, a rail violation, a second call, or when another session
         /// owns the sublayer; otherwise any WFP failure, after which the transaction is aborted.
         pub fn install(&self, specs: &[WfpFilterSpec]) -> Result<Vec<u64>, WfpError> {
             if !self.dynamic {
                 return Err(refused("install on a static session"));
             }
+            validate_rails(specs).map_err(|e| refused(e.op()))?;
             if self.installed.swap(true, Ordering::SeqCst) {
                 return Err(refused("second install on the same session"));
             }
@@ -423,12 +529,20 @@ mod sys {
             let mut name = wide(&spec.name);
             let mut addr_mask = match spec.matcher {
                 WfpMatch::RemoteV4 { addr, mask } => FWP_V4_ADDR_AND_MASK { addr, mask },
+                WfpMatch::LaneV4 { addr, .. } => FWP_V4_ADDR_AND_MASK {
+                    addr,
+                    mask: u32::MAX,
+                },
                 _ => FWP_V4_ADDR_AND_MASK { addr: 0, mask: 0 },
             };
             let mut addr6 = match spec.matcher {
                 WfpMatch::RemoteV6 { addr, prefix } => FWP_V6_ADDR_AND_MASK {
                     addr,
                     prefixLength: prefix,
+                },
+                WfpMatch::LaneV6 { addr, .. } => FWP_V6_ADDR_AND_MASK {
+                    addr,
+                    prefixLength: 128,
                 },
                 _ => FWP_V6_ADDR_AND_MASK {
                     addr: [0; 16],
@@ -460,6 +574,46 @@ mod sys {
                         },
                     }]
                 }
+                WfpMatch::LaneV4 { port, .. } => vec![
+                    FWPM_FILTER_CONDITION0 {
+                        fieldKey: FWPM_CONDITION_IP_REMOTE_ADDRESS,
+                        matchType: FWP_MATCH_EQUAL,
+                        conditionValue: FWP_CONDITION_VALUE0 {
+                            r#type: FWP_V4_ADDR_MASK,
+                            Anonymous: FWP_CONDITION_VALUE0_0 {
+                                v4AddrMask: std::ptr::addr_of_mut!(addr_mask),
+                            },
+                        },
+                    },
+                    FWPM_FILTER_CONDITION0 {
+                        fieldKey: FWPM_CONDITION_IP_REMOTE_PORT,
+                        matchType: FWP_MATCH_EQUAL,
+                        conditionValue: FWP_CONDITION_VALUE0 {
+                            r#type: FWP_UINT16,
+                            Anonymous: FWP_CONDITION_VALUE0_0 { uint16: port },
+                        },
+                    },
+                ],
+                WfpMatch::LaneV6 { port, .. } => vec![
+                    FWPM_FILTER_CONDITION0 {
+                        fieldKey: FWPM_CONDITION_IP_REMOTE_ADDRESS,
+                        matchType: FWP_MATCH_EQUAL,
+                        conditionValue: FWP_CONDITION_VALUE0 {
+                            r#type: FWP_V6_ADDR_MASK,
+                            Anonymous: FWP_CONDITION_VALUE0_0 {
+                                v6AddrMask: std::ptr::addr_of_mut!(addr6),
+                            },
+                        },
+                    },
+                    FWPM_FILTER_CONDITION0 {
+                        fieldKey: FWPM_CONDITION_IP_REMOTE_PORT,
+                        matchType: FWP_MATCH_EQUAL,
+                        conditionValue: FWP_CONDITION_VALUE0 {
+                            r#type: FWP_UINT16,
+                            Anonymous: FWP_CONDITION_VALUE0_0 { uint16: port },
+                        },
+                    },
+                ],
                 WfpMatch::ProtoPort { proto, port, side } => vec![
                     FWPM_FILTER_CONDITION0 {
                         fieldKey: FWPM_CONDITION_IP_PROTOCOL,
@@ -615,6 +769,94 @@ mod sys {
         fn drop(&mut self) {
             // SAFETY: the handle was opened by `open` and is closed exactly once, here.
             let _ = unsafe { FwpmEngineClose0(self.handle) };
+        }
+    }
+
+    /// An armed kill switch: rail-checked filters installed in a dynamic session, guarded by a
+    /// dead-man lease. A watchdog thread removes every IppLane filter once heartbeats stop for the
+    /// TTL (retrying until removal succeeds), and dropping the value closes the session, which
+    /// Windows answers by deleting whatever is left. A frozen control plane cannot strand a block.
+    pub struct WfpKill {
+        engine: Arc<Mutex<WfpEngine>>,
+        deadman: Arc<Mutex<DeadMan>>,
+        clock: Arc<dyn Clock>,
+        stop: Arc<AtomicBool>,
+        watchdog: Option<JoinHandle<()>>,
+    }
+
+    impl WfpKill {
+        /// Install `specs` on `engine` (rails enforced) and start the dead-man countdown.
+        ///
+        /// # Errors
+        /// [`WfpError`] if `ttl_ms` is zero, the rails refuse the list, or any WFP call fails
+        /// (nothing is left installed in that case).
+        pub fn arm(
+            engine: WfpEngine,
+            specs: &[WfpFilterSpec],
+            ttl_ms: u64,
+            clock: Arc<dyn Clock>,
+        ) -> Result<Self, WfpError> {
+            if ttl_ms == 0 {
+                return Err(refused("dead-man TTL must be greater than zero"));
+            }
+            engine.install(specs)?;
+            let mut dm = DeadMan::new(ttl_ms);
+            dm.arm(clock.now_unix_ms());
+            let engine = Arc::new(Mutex::new(engine));
+            let deadman = Arc::new(Mutex::new(dm));
+            let stop = Arc::new(AtomicBool::new(false));
+            let watchdog = {
+                let (engine, deadman, clock, stop) =
+                    (engine.clone(), deadman.clone(), clock.clone(), stop.clone());
+                std::thread::spawn(move || {
+                    while !stop.load(Ordering::SeqCst) {
+                        std::thread::sleep(Duration::from_millis(100));
+                        let expired = deadman.lock().is_expired(clock.now_unix_ms());
+                        if expired && engine.lock().remove_all_ipplane().is_ok() {
+                            deadman.lock().disarm();
+                        }
+                    }
+                })
+            };
+            Ok(Self {
+                engine,
+                deadman,
+                clock,
+                stop,
+                watchdog: Some(watchdog),
+            })
+        }
+
+        /// Renew the lease.
+        pub fn heartbeat(&self) {
+            self.deadman.lock().heartbeat(self.clock.now_unix_ms());
+        }
+
+        /// Whether the blocks are still armed (false after expiry or [`disarm`](Self::disarm)).
+        #[must_use]
+        pub fn is_armed(&self) -> bool {
+            self.deadman.lock().is_armed()
+        }
+
+        /// Remove every IppLane filter now.
+        ///
+        /// # Errors
+        /// [`WfpError`] if removal fails; the switch stays armed and the watchdog keeps retrying
+        /// only after expiry, so callers should retry or drop the value.
+        pub fn disarm(&self) -> Result<usize, WfpError> {
+            let n = self.engine.lock().remove_all_ipplane()?;
+            self.deadman.lock().disarm();
+            Ok(n)
+        }
+    }
+
+    impl Drop for WfpKill {
+        fn drop(&mut self) {
+            self.stop.store(true, Ordering::SeqCst);
+            if let Some(h) = self.watchdog.take() {
+                let _ = h.join();
+            }
+            // `engine` drops after this: closing the dynamic session removes any remaining filters.
         }
     }
 
@@ -880,5 +1122,125 @@ mod tests {
         assert!(filter_specs(&bypass_v6())
             .iter()
             .all(|s| s.weight > max_block));
+    }
+
+    fn lane_plan() -> ipplane_domain::killswitch::KillPlan {
+        use ipplane_domain::accounts_loader::AccountId;
+        use ipplane_domain::killswitch::{KillPlan, LaneBlock, LANE_BLOCK_WEIGHT};
+        KillPlan {
+            blocks: vec![
+                LaneBlock {
+                    account: AccountId("a".into()),
+                    ip: "203.0.113.7".parse().unwrap(),
+                    port: 1080,
+                    weight: LANE_BLOCK_WEIGHT,
+                    locked: false,
+                },
+                LaneBlock {
+                    account: AccountId("b".into()),
+                    ip: "2001:db8::1".parse().unwrap(),
+                    port: 1080,
+                    weight: LANE_BLOCK_WEIGHT,
+                    locked: false,
+                },
+            ],
+            ttl_ms: 30_000,
+        }
+    }
+
+    #[test]
+    fn kill_specs_put_every_permit_before_every_block() {
+        let specs = kill_specs(&bypass_v6(), &lane_plan());
+        let first_block = specs
+            .iter()
+            .position(|s| s.action == WfpAction::Block)
+            .unwrap();
+        assert!(specs[..first_block]
+            .iter()
+            .all(|s| s.action == WfpAction::Permit));
+        assert!(specs[first_block..]
+            .iter()
+            .all(|s| s.action == WfpAction::Block));
+        assert_eq!(
+            specs
+                .iter()
+                .filter(|s| s.action == WfpAction::Block)
+                .count(),
+            2
+        );
+    }
+
+    #[test]
+    fn kill_specs_block_on_connect_layer_of_the_right_family() {
+        let specs = kill_specs(&bypass_v6(), &lane_plan());
+        let b4 = specs
+            .iter()
+            .find(|s| s.name == "ipplane-acct-kill-a@connect")
+            .unwrap();
+        assert_eq!(b4.layer, WfpLayer::AuthConnectV4);
+        assert_eq!(
+            b4.matcher,
+            WfpMatch::LaneV4 {
+                addr: 0xCB00_7107,
+                port: 1080
+            }
+        );
+        let b6 = specs
+            .iter()
+            .find(|s| s.name == "ipplane-acct-kill-b@connect6")
+            .unwrap();
+        assert_eq!(b6.layer, WfpLayer::AuthConnectV6);
+        assert!(matches!(b6.matcher, WfpMatch::LaneV6 { port: 1080, .. }));
+        assert!(specs
+            .iter()
+            .filter(|s| s.action == WfpAction::Block)
+            .all(|s| s.weight < 8));
+    }
+
+    #[test]
+    fn kill_specs_pass_the_rails() {
+        assert_eq!(
+            validate_rails(&kill_specs(&bypass_v6(), &lane_plan())),
+            Ok(())
+        );
+        assert_eq!(validate_rails(&filter_specs(&bypass_v6())), Ok(()));
+    }
+
+    #[test]
+    fn rails_reject_block_before_permit() {
+        let mut specs = kill_specs(&bypass_v6(), &lane_plan());
+        let first_block = specs
+            .iter()
+            .position(|s| s.action == WfpAction::Block)
+            .unwrap();
+        specs.rotate_left(first_block);
+        assert_eq!(validate_rails(&specs), Err(RailError::BlockBeforePermit));
+    }
+
+    #[test]
+    fn rails_reject_block_without_covering_control_permit() {
+        let only_blocks: Vec<_> = kill_specs(&bypass_v6(), &lane_plan())
+            .into_iter()
+            .filter(|s| s.action == WfpAction::Block)
+            .collect();
+        assert_eq!(
+            validate_rails(&only_blocks),
+            Err(RailError::NoControlPermit)
+        );
+        // v4-only bypass cannot cover a v6 block.
+        let v4_only = BypassSet::from_policy(&["10.0.0.0/8".into()], &[], &[]).unwrap();
+        assert_eq!(
+            validate_rails(&kill_specs(&v4_only, &lane_plan())),
+            Err(RailError::NoControlPermit)
+        );
+    }
+
+    #[test]
+    fn rails_reject_block_outranking_a_permit() {
+        let mut specs = kill_specs(&bypass_v6(), &lane_plan());
+        for s in specs.iter_mut().filter(|s| s.action == WfpAction::Block) {
+            s.weight = 15;
+        }
+        assert_eq!(validate_rails(&specs), Err(RailError::BlockOutranksPermit));
     }
 }

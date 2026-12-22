@@ -173,7 +173,9 @@ mod smoke {
         assert!(can_connect(), "baseline loopback connect must work");
         {
             let engine = WfpEngine::open_dynamic().unwrap();
-            engine.install(std::slice::from_ref(&block)).unwrap();
+            let mut specs = filter_specs(&bypass());
+            specs.push(block.clone());
+            engine.install(&specs).unwrap();
             assert!(!can_connect(), "BLOCK must stop the loopback connection");
         }
         assert!(
@@ -182,12 +184,97 @@ mod smoke {
         );
         {
             let engine = WfpEngine::open_dynamic().unwrap();
-            engine.install(&[block, permit]).unwrap();
+            let mut specs = filter_specs(&bypass());
+            specs.extend([permit, block]);
+            engine.install(&specs).unwrap();
             assert!(
                 can_connect(),
                 "higher-weight PERMIT must win over BLOCK in the same sublayer"
             );
         }
         assert!(can_connect());
+    }
+
+    #[test]
+    fn rails_refuse_a_bare_block_on_a_real_engine() {
+        use ipplane_platform::win::wfp::{PortSide, WfpAction, WfpFilterSpec, WfpLayer, WfpMatch};
+        if !enabled() {
+            return;
+        }
+        let _g = SERIAL
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let bare = WfpFilterSpec {
+            name: "ipplane-acct-bare".into(),
+            layer: WfpLayer::AuthConnectV4,
+            matcher: WfpMatch::ProtoPort {
+                proto: 6,
+                port: 1,
+                side: PortSide::Remote,
+            },
+            weight: 4,
+            action: WfpAction::Block,
+        };
+        let engine = WfpEngine::open_dynamic().unwrap();
+        assert!(
+            engine.install(&[bare]).is_err(),
+            "a BLOCK without bypass PERMITs must be refused"
+        );
+        assert!(engine.list_ipplane_filters().unwrap().is_empty());
+    }
+
+    /// Dead-man: heartbeats keep the block armed; once they stop it is removed on its own.
+    #[test]
+    fn dead_man_releases_block_when_heartbeats_stop() {
+        use ipplane_domain::clock::SystemClock;
+        use ipplane_platform::win::wfp::{
+            PortSide, WfpAction, WfpFilterSpec, WfpKill, WfpLayer, WfpMatch,
+        };
+        use std::net::{TcpListener, TcpStream};
+        use std::sync::Arc;
+        use std::time::Duration;
+
+        if !enabled() {
+            return;
+        }
+        let _g = SERIAL
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let can_connect = || TcpStream::connect_timeout(&addr, Duration::from_secs(2)).is_ok();
+        let mut specs = filter_specs(&bypass());
+        specs.push(WfpFilterSpec {
+            name: "ipplane-acct-deadman".into(),
+            layer: WfpLayer::AuthConnectV4,
+            matcher: WfpMatch::ProtoPort {
+                proto: 6,
+                port: addr.port(),
+                side: PortSide::Remote,
+            },
+            weight: 4,
+            action: WfpAction::Block,
+        });
+
+        let kill = WfpKill::arm(
+            WfpEngine::open_dynamic().unwrap(),
+            &specs,
+            3_000,
+            Arc::new(SystemClock),
+        )
+        .unwrap();
+        assert!(!can_connect(), "armed kill switch must block");
+        for _ in 0..5 {
+            std::thread::sleep(Duration::from_secs(1));
+            kill.heartbeat();
+        }
+        assert!(kill.is_armed(), "heartbeats keep it armed");
+        assert!(!can_connect(), "still blocked while heartbeats arrive");
+        std::thread::sleep(Duration::from_secs(5)); // no heartbeat: TTL 3s + watchdog slack
+        assert!(!kill.is_armed(), "dead-man must disarm after the TTL");
+        assert!(
+            can_connect(),
+            "the block must be gone after dead-man expiry"
+        );
     }
 }

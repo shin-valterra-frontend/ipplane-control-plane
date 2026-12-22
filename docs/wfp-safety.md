@@ -10,7 +10,7 @@
 2. Inside a layer, filters are grouped by **sublayer**. Sublayers are evaluated in order of their weight, **each one independently**.
 3. Within a sublayer, the highest-weight matching filter decides: PERMIT or BLOCK.
 4. A connection is allowed only if **no sublayer ends in a hard BLOCK**. A PERMIT in one sublayer does *not* override a BLOCK in another sublayer.
-5. WFP also has "hard" vs "soft" permit semantics controlled by filter flags and action rights. **Not verified in this repo**: I have not confirmed the exact flag behaviour against Microsoft's documentation or by a test. IppLane sets no such flags and does not rely on them. Verify before #8 uses anything beyond plain PERMIT/BLOCK in a single sublayer.
+5. **Soft vs hard permit (verified 2026-12-22 against Microsoft Learn, "Filter Arbitration" and `FWPM_FILTER0`).** A PERMIT is **soft by default** and *can* be blocked at another sublayer. Setting `FWPM_FILTER_FLAG_CLEAR_ACTION_RIGHT` clears the action right and makes the permit **hard**: only a callout Veto can override it. Caveats: one sentence on the arbitration page reads the opposite way ("if this flag is cleared … hard") and contradicts the page's own table and the flag name; I follow the table and the name. The page also says both "evaluate all sublayers even if one blocked" and "Block … stops the evaluation"; treat that as unresolved and verify empirically before relying on it. IppLane sets no flags today (all PERMITs are soft), so third-party blockers in other sublayers still win.
 
 Consequences:
 - IppLane's PERMITs cannot cut connectivity (they only say "this sublayer has no objection").

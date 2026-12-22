@@ -151,3 +151,10 @@ Thêm `crates/control-plane/src/policy_loader.rs` (file `.rs` bổ sung thứ ha
 - Bypass IPv6 Tailscale `fd7a:115c:a1e0::/48`: `Cidr` dual-stack, WFP lớp V6, media phủ 4 lớp. `policy.toml` thêm range này (lệch bảng spec §4, Shin yêu cầu).
 - `docs/wfp-safety.md`: cơ chế phân xử sublayer PERMIT/BLOCK + luật cho #8. Phần "hard/soft permit" ghi rõ là **chưa xác minh**.
 - `WfpAction {Permit, Block}`: planner bypass chỉ sinh Permit; smoke test traffic thật (loopback) chạy trên CI Windows.
+
+## Phụ lục — Bước 3 / #8 Kill Switch (nhánh `wave3/killswitch-8`)
+
+- `domain/src/killswitch.rs`: `lane_of` (proxy_url → IP:port), `plan_lane_kill` (từ chối: lane nằm trong CIDR bypass, trùng cổng media, lane dùng chung, plan rỗng, TTL=0), `DeadMan` (lease heartbeat).
+- `platform/src/win/wfp.rs`: `WfpAction::Block`, `WfpMatch::LaneV4/V6`, `kill_specs` (PERMIT bypass trước, BLOCK sau), `validate_rails` **được enforce trong `install`** (BLOCK phải sau mọi PERMIT, có PERMIT địa chỉ cùng lớp, trọng số thấp hơn mọi PERMIT), `WfpKill` (watchdog thread gỡ filter khi hết heartbeat TTL, thử lại tới khi gỡ được; `Drop` đóng session).
+- Smoke test thật (CI Windows): BLOCK bị rails từ chối khi thiếu PERMIT; dead-man tự gỡ block khi ngừng heartbeat.
+- `docs/wfp-safety.md` mục 5 đã xác minh với Microsoft Learn (permit mặc định *soft*; `CLEAR_ACTION_RIGHT` ⇒ *hard*); ghi lại chỗ tài liệu tự mâu thuẫn.
