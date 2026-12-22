@@ -1,15 +1,18 @@
 import { useState } from "react";
+import type { FleetApi } from "../api/types";
 import { vi } from "../i18n/vi";
+import { GeoPoolsPanel } from "./GeoPoolsPanel";
 
 interface Props {
   trayOnMinimize: boolean;
   onToggleTray(on: boolean): void;
+  api: FleetApi;
   accountsFile: string | null;
   onSetAccountsFile(path: string): void;
   onClose(): void;
 }
 
-export function HelpModal({ trayOnMinimize, onToggleTray, accountsFile, onSetAccountsFile, onClose }: Props) {
+export function HelpModal({ api, trayOnMinimize, onToggleTray, accountsFile, onSetAccountsFile, onClose }: Props) {
   const [file, setFile] = useState(accountsFile ?? "");
   return (
     <div role="dialog" aria-modal="true" aria-label={vi.helpTitle}
@@ -39,6 +42,7 @@ export function HelpModal({ trayOnMinimize, onToggleTray, accountsFile, onSetAcc
             <button className="btn" onClick={() => onSetAccountsFile(file)}>{vi.accountsFileApply}</button>
           </div>
         </div>
+        <GeoPoolsPanel api={api} />
         <div className="label" style={{ marginTop: 14 }}>{vi.helpTitle}</div>
         {vi.helpSections.map(([h, body]) => (
           <div key={h} style={{ marginTop: 12 }}>

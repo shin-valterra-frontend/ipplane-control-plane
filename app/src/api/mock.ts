@@ -1,5 +1,5 @@
 import type {
-  AccountDetail, DotState, EditPayload, EditPreview, PoolEntry, ProbeOutcome, ViewMode, WindowState, DryRunResult, FleetApi, FleetSnapshot, PendingAction, RuleDiffLine,
+  AccountDetail, DotState, EditPayload, EditPreview, PoolEntry, PoolsView, ProbeOutcome, ViewMode, WindowState, DryRunResult, FleetApi, FleetSnapshot, PendingAction, RuleDiffLine,
 } from "./types";
 
 const REGIONS = ["US", "UK", "CA", "SG", "KR", "JP"];
@@ -128,6 +128,16 @@ export class MockApi implements FleetApi {
   async getWindowState(): Promise<WindowState> { return { ...this.window }; }
   async setViewMode(mode: ViewMode): Promise<void> { this.windowCalls.push(`setViewMode:${mode}`); this.window.viewMode = mode; }
   async setAlwaysOnTop(on: boolean): Promise<void> { this.windowCalls.push(`setAlwaysOnTop:${on}`); this.window.alwaysOnTop = on; }
+  async getPools(): Promise<PoolsView> {
+    return {
+      banner: "missing", pools: 2,
+      tree: [{ country: "US", subdivisions: [{ subdivision: "US-CA", cities: [{ city: "Los Angeles", pools: 2, proxies: 4 }] }] }],
+      issues: [
+        { poolId: "us-ca-la", severity: "block", message: "proxy http://h.example:8080: host là tên miền, thiếu resolved_ip hợp lệ" },
+        { poolId: "us-ca-la", severity: "warn", message: "khai US-CA nhưng GeoIP thấy US-NY" },
+      ],
+    };
+  }
   async fitHeight(h: number): Promise<void> { this.windowCalls.push(`fitHeight:${h}`); }
   async setAccountsFile(path: string): Promise<void> { this.windowCalls.push(`setAccountsFile:${path}`); this.window.accountsFile = path.trim() || null; }
   async setTrayOnMinimize(on: boolean): Promise<void> { this.windowCalls.push(`setTrayOnMinimize:${on}`); this.window.trayOnMinimize = on; }

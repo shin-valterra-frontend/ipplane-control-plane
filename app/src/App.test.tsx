@@ -17,6 +17,16 @@ async function openFb() {
 }
 
 describe("App", () => {
+  it("help dialog shows the geo hierarchy, the DB banner, and separates BLOCK from WARN", async () => {
+    await open();
+    fireEvent.click(screen.getByRole("button", { name: "Hướng dẫn sử dụng" }));
+    const tree = await screen.findByRole("list", { name: "Cây phân vùng địa lý" });
+    expect(tree.textContent).toMatch(/US-CA.*Los Angeles · 2 pool · 4 proxy/);
+    expect(screen.getByText("GeoIP DB: missing")).toBeTruthy();
+    expect(screen.getByText(/CHẶN \(phải sửa\) \(1\)/)).toBeTruthy();
+    expect(screen.getByText(/CẢNH BÁO \(không chặn\) \(1\)/)).toBeTruthy();
+  });
+
   it("title bar shows one TAILSCALE v6 pill with the prefix in its tooltip, and the WFP block states it", async () => {
     await open();
     const pill = screen.getByRole("button", { name: /TAILSCALE v6/ });

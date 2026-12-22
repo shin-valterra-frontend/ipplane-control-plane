@@ -1,7 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import type {
   DryRunResult, EditPayload, EditPreview, FleetApi, FleetSnapshot, PendingAction, PoolEntry,
-  ProbeOutcome, ViewMode, WindowState,
+  PoolsView, ProbeOutcome, ViewMode, WindowState,
 } from "./types";
 
 /** Thin bridge to the Rust commands in src-tauri. */
@@ -16,6 +16,7 @@ export class TauriApi implements FleetApi {
   setAlwaysOnTop(on: boolean) { return invoke<void>("set_always_on_top_pref", { on }); }
   setTrayOnMinimize(on: boolean) { return invoke<void>("set_tray_on_minimize", { on }); }
   setAccountsFile(path: string) { return invoke<void>("set_accounts_file", { path }); }
+  getPools() { return invoke<PoolsView>("get_pools"); }
   fitHeight(height: number) { return invoke<void>("fit_height", { height }); }
   minimizeWindow() { return invoke<void>("minimize_window"); }
   closeWindow() { return invoke<void>("close_window"); }

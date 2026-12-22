@@ -92,7 +92,7 @@ export function App({ api, onClose }: { api: FleetApi; onClose?: () => void }) {
       )}
       {error && <div role="alert" className="mono" style={{ fontSize: 11, color: "var(--danger)" }}>{vi.errorPrefix}: {error}</div>}
       {help && !compact && (
-        <HelpModal trayOnMinimize={tray} onToggleTray={(on) => void st.setTrayOnMinimize(on)} accountsFile={accountsFile} onSetAccountsFile={(p) => void st.setAccountsFile(p)} onClose={() => setHelp(false)} />
+        <HelpModal api={api} trayOnMinimize={tray} onToggleTray={(on) => void st.setTrayOnMinimize(on)} accountsFile={accountsFile} onSetAccountsFile={(p) => void st.setAccountsFile(p)} onClose={() => setHelp(false)} />
       )}
       {editor && !compact && (
         <EditAccountModal editor={editor} loadPool={loadPool}

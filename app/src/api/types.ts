@@ -158,6 +158,15 @@ export interface ProbeOutcome {
   verdict: GeoVerdictView;
 }
 
+export interface PoolsView {
+  /** `missing`, `loaded (Country)`, `loaded (Country+City)` or `broken`. */
+  banner: string;
+  pools: number;
+  tree: { country: string; subdivisions: { subdivision: string; cities: { city: string; pools: number; proxies: number }[] }[] }[];
+  /** `block` stops use of the pool; `warn` is advisory (GeoIP missing or mismatching). */
+  issues: { poolId: string; severity: "block" | "warn"; message: string }[];
+}
+
 /** What the UI needs from a backend. `MockApi` and `TauriApi` implement it. */
 export interface FleetApi {
   getSnapshot(): Promise<FleetSnapshot>;
@@ -176,6 +185,7 @@ export interface FleetApi {
   setAccountsFile(path: string): Promise<void>;
   /** Full mode: resize the window to hug its content (backend clamps the height). */
   fitHeight(height: number): Promise<void>;
+  getPools(): Promise<PoolsView>;
   minimizeWindow(): Promise<void>;
   closeWindow(): Promise<void>;
   /** Ask the endpoint which country the proxy really exits from, through that proxy only. */

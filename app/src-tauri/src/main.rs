@@ -797,6 +797,34 @@ fn set_tray_on_minimize(
     ensure_tray(&app, on).map_err(|e| e.to_string())
 }
 
+/// Geo pools: hierarchy tree, issues (BLOCK vs WARN) and the GeoIP database banner.
+#[tauri::command]
+fn get_pools() -> Result<Value, String> {
+    use ipplane_domain::geo_pools::{tree, Severity};
+    let (pools, issues, banner) =
+        ipplane_control_plane::pools::check(&root(), accounts_file().as_deref())?;
+    let t: Vec<Value> = tree(&pools)
+        .into_iter()
+        .map(|c| {
+            json!({ "country": c.country, "subdivisions": c.subdivisions.into_iter().map(|s| json!({
+                "subdivision": s.subdivision,
+                "cities": s.cities.into_iter().map(|x| json!({ "city": x.city, "pools": x.pools, "proxies": x.proxies })).collect::<Vec<_>>(),
+            })).collect::<Vec<_>>() })
+        })
+        .collect();
+    let iss: Vec<Value> = issues
+        .into_iter()
+        .map(|i| {
+            json!({
+                "poolId": i.pool_id,
+                "severity": if i.severity == Severity::Block { "block" } else { "warn" },
+                "message": i.message,
+            })
+        })
+        .collect();
+    Ok(json!({ "banner": banner, "pools": pools.len(), "tree": t, "issues": iss }))
+}
+
 /// Full mode only: resize the window to hug its content (compact mode keeps its fixed size).
 #[tauri::command]
 fn fit_height(
@@ -932,6 +960,7 @@ fn main() {
             set_tray_on_minimize,
             set_accounts_file,
             fit_height,
+            get_pools,
         ])
         .run(tauri::generate_context!())
         .expect("error while running IppLane app");
