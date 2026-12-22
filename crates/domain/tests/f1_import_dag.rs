@@ -121,6 +121,7 @@ fn rs_tree_matches_f1() {
         "control-plane/src/accounts_edit.rs",
         "control-plane/src/geo.rs",
         "control-plane/src/geo_probe.rs",
+        "control-plane/src/harvest.rs",
         "control-plane/src/local_proxy.rs",
         "control-plane/src/pool_ops.rs",
         "control-plane/src/pools.rs",

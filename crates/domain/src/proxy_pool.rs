@@ -163,6 +163,20 @@ pub fn import_text(
     default_scheme: &str,
     allow_private: bool,
 ) -> ImportReport {
+    import_text_with(text, default_region, default_scheme, allow_private, None)
+}
+
+/// Like [`import_text`], and when a line has no region and none is given, `region_of` (an offline
+/// GeoIP lookup, never a network call) names it; IPs outside the six supported regions are
+/// dropped. Without `region_of` such lines are rejected.
+#[must_use]
+pub fn import_text_with(
+    text: &str,
+    default_region: Option<&str>,
+    default_scheme: &str,
+    allow_private: bool,
+    region_of: Option<&dyn Fn(IpAddr) -> Option<String>>,
+) -> ImportReport {
     let mut rep = ImportReport::default();
     let mut seen: HashSet<String> = HashSet::new();
     for (i, raw) in text.trim_start_matches('\u{feff}').lines().enumerate() {
@@ -185,16 +199,21 @@ pub fn import_text(
                 reason,
             });
         };
-        let Some(region) = region.as_deref().and_then(Region::from_code) else {
-            reject(&mut rep, "thiếu hoặc sai vùng (US/UK/CA/SG/JP/KR)".into());
-            continue;
-        };
         let p = match parse_proxy(body, default_scheme) {
             Ok(p) => p,
             Err(e) => {
                 reject(&mut rep, e);
                 continue;
             }
+        };
+        let region = region
+            .as_deref()
+            .or(None)
+            .map(str::to_owned)
+            .or_else(|| region_of.and_then(|f| f(p.ip)));
+        let Some(region) = region.as_deref().and_then(Region::from_code) else {
+            reject(&mut rep, "thiếu hoặc sai vùng (US/UK/CA/SG/JP/KR)".into());
+            continue;
         };
         if !allow_private && !is_routable(p.ip) {
             reject(
@@ -232,6 +251,14 @@ pub fn import_text(
         });
     }
     rep
+}
+
+impl ProxyEntry {
+    /// From a free public feed: usable only for lab (sample) accounts, never for real ones.
+    #[must_use]
+    pub fn is_public(&self) -> bool {
+        self.tags.iter().any(|t| t == "public")
+    }
 }
 
 /// What the matcher decided for one account.
@@ -287,10 +314,6 @@ pub fn plan_match(
             region: region.clone(),
             action,
         };
-        if a.sample {
-            rows.push(row(MatchAction::Skip("mẫu (sample)".into())));
-            continue;
-        }
         if a.locked_region {
             rows.push(row(MatchAction::Skip(
                 "khóa vùng (F4): không bao giờ tự đổi".into(),
@@ -303,13 +326,16 @@ pub fn plan_match(
             rows.push(row(MatchAction::KeepSticky));
             continue;
         }
-        if old.is_none() && has_ip(a) {
+        // lab (sample) accounts carry fake placeholder IPs, so they always want a proxy
+        if old.is_none() && !a.sample && has_ip(a) {
             rows.push(row(MatchAction::Skip("đã có IP hợp lệ".into())));
             continue;
         }
         let mut cands: Vec<&ProxyEntry> = proxies
             .iter()
             .filter(|p| p.region == region)
+            // free public proxies only ever serve lab accounts; real accounts never get one
+            .filter(|p| p.is_public() == a.sample)
             .filter(|p| alive.contains_key(&p.id))
             .filter(|p| !taken.contains(&p.id) && !ips_in_use.contains(&p.ip))
             .collect();
@@ -461,8 +487,85 @@ mod tests {
         );
         assert_eq!(get("us3"), MatchAction::NoProxy, "only two live US proxies");
         assert!(matches!(get("uk1"), MatchAction::Skip(ref s) if s.contains("F4")));
-        assert!(matches!(get("demo"), MatchAction::Skip(_)));
+        assert_eq!(
+            get("demo"),
+            MatchAction::NoProxy,
+            "a lab account never takes a non-public proxy"
+        );
         assert!(matches!(get("ca1"), MatchAction::Skip(ref s) if s.contains("đã có IP")));
+    }
+
+    #[test]
+    fn public_proxies_serve_only_lab_accounts_and_lab_accounts_only_get_public_ones() {
+        let a = accs(Y);
+        let (mut px, mut alive) = pool("US", &[("203.0.113.10", 10), ("203.0.113.11", 20)]);
+        px[0].tags = vec!["public".into()];
+        alive.insert(px[0].id.clone(), 10);
+        let has_ip = |x: &Account| account_ip(x).is_some();
+        let rows = plan_match(&a, &px, &alive, &HashMap::new(), &has_ip);
+        let get = |id: &str| {
+            rows.iter()
+                .find(|r| r.account == id)
+                .unwrap()
+                .action
+                .clone()
+        };
+        assert_eq!(
+            get("demo"),
+            MatchAction::Assign {
+                proxy_id: px[0].id.clone()
+            },
+            "lab gets the public proxy"
+        );
+        assert_eq!(
+            get("us1"),
+            MatchAction::Assign {
+                proxy_id: px[1].id.clone()
+            },
+            "real gets the paid one"
+        );
+        assert_eq!(
+            get("us2"),
+            MatchAction::NoProxy,
+            "the public proxy is never given to a real account"
+        );
+        assert!(
+            matches!(get("uk1"), MatchAction::Skip(ref s) if s.contains("F4")),
+            "F4 is never matched"
+        );
+    }
+
+    #[test]
+    fn untagged_lines_get_their_region_from_the_offline_lookup() {
+        let geo = |ip: IpAddr| match ip.to_string().as_str() {
+            "203.0.113.1" => Some("US".to_owned()),
+            "203.0.113.2" => Some("DE".to_owned()),
+            _ => None,
+        };
+        let r = import_text_with(
+            "203.0.113.1:80\n203.0.113.2:80\n203.0.113.3:80\nUK 203.0.113.4:80\n",
+            None,
+            "socks5",
+            false,
+            Some(&geo),
+        );
+        let regions: Vec<(&str, String)> = r
+            .entries
+            .iter()
+            .map(|e| (e.region.as_str(), e.ip.to_string()))
+            .collect();
+        assert_eq!(
+            regions,
+            [
+                ("US", "203.0.113.1".to_owned()),
+                ("UK", "203.0.113.4".to_owned())
+            ]
+        );
+        assert_eq!(
+            r.rejected.len(),
+            2,
+            "unsupported region (DE) and unknown IP are dropped"
+        );
     }
 
     #[test]

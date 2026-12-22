@@ -9,6 +9,7 @@ pub mod coalesce;
 pub mod fleet;
 pub mod geo;
 pub mod geo_probe;
+pub mod harvest;
 pub mod intent;
 pub mod local_proxy;
 pub mod policy;
