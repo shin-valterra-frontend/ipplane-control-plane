@@ -3,6 +3,8 @@
 use std::collections::HashSet;
 use std::path::Path;
 
+use ipplane_domain::profile::Presets;
+
 use crate::policy::Policy;
 
 /// Why a policy could not be loaded.
@@ -54,6 +56,30 @@ pub fn load_policy(path: &Path) -> Result<Policy, PolicyLoadError> {
     let text = std::fs::read_to_string(path)
         .map_err(|e| PolicyLoadError::Io(format!("{}: {e}", path.display())))?;
     parse_policy(&text)
+}
+
+/// Parse and validate `presets.toml` (unknown keys rejected).
+///
+/// # Errors
+/// [`PolicyLoadError::Parse`] for malformed TOML or unknown keys; [`PolicyLoadError::Invalid`] for
+/// unknown profiles, bad selectors or out-of-range values.
+pub fn parse_presets(text: &str) -> Result<Presets, PolicyLoadError> {
+    let presets: Presets =
+        toml::from_str(text).map_err(|e| PolicyLoadError::Parse(e.to_string()))?;
+    presets
+        .validate()
+        .map_err(|e| PolicyLoadError::Invalid(e.to_string()))?;
+    Ok(presets)
+}
+
+/// Read and [`parse_presets`] a file.
+///
+/// # Errors
+/// [`PolicyLoadError::Io`] if the file cannot be read, otherwise the errors of [`parse_presets`].
+pub fn load_presets(path: &Path) -> Result<Presets, PolicyLoadError> {
+    let text = std::fs::read_to_string(path)
+        .map_err(|e| PolicyLoadError::Io(format!("{}: {e}", path.display())))?;
+    parse_presets(&text)
 }
 
 #[cfg(test)]
@@ -133,5 +159,43 @@ mod tests {
     fn missing_file_is_io_err() {
         let e = load_policy(std::path::Path::new("no/such/policy.toml")).unwrap_err();
         assert!(matches!(e, PolicyLoadError::Io(_)));
+    }
+
+    const PRESETS: &str = include_str!("../../../presets.toml");
+    const ACCOUNTS: &str = include_str!("../../../docs/accounts.yaml");
+
+    #[test]
+    fn repo_presets_load_and_resolve_uk_to_island() {
+        let p = parse_presets(PRESETS).unwrap();
+        let accs = ipplane_domain::accounts_loader::parse_accounts(ACCOUNTS).unwrap();
+        let r = p.resolve_all(&accs).unwrap();
+        let name = |id: &str| r.iter().find(|(a, _, _)| a.0 == id).unwrap().1;
+        assert_eq!(name("acc_uk_01"), "island");
+        assert_eq!(name("acc_us_01"), "standard");
+    }
+
+    #[test]
+    fn presets_reject_unknown_key_and_profile() {
+        let e = parse_presets(&PRESETS.replace("canary_pct = 5", "canary_pcct = 5")).unwrap_err();
+        assert!(matches!(e, PolicyLoadError::Parse(_)), "{e}");
+        let e = parse_presets(&PRESETS.replace("profile = \"island\"", "profile = \"ghost\""))
+            .unwrap_err();
+        assert!(matches!(e, PolicyLoadError::Invalid(_)), "{e}");
+    }
+
+    #[test]
+    fn presets_reject_out_of_range_value() {
+        let e =
+            parse_presets(&PRESETS.replace("blast_threshold_pct = 10", "blast_threshold_pct = 0"))
+                .unwrap_err();
+        assert!(e.to_string().contains("blast_threshold_pct"), "{e}");
+    }
+
+    #[test]
+    fn presets_missing_file_is_io_err() {
+        assert!(matches!(
+            load_presets(std::path::Path::new("no/such/presets.toml")),
+            Err(PolicyLoadError::Io(_))
+        ));
     }
 }

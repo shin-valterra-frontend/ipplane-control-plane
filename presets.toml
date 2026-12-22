@@ -1,0 +1,24 @@
+# IppLane presets: named knob bundles applied to accounts in bulk (#9).
+# Precedence per account: exact id > id prefix (`acc_uk_*`) > region > default.
+default = "standard"
+
+[profiles.standard]
+canary_pct = 5
+blast_threshold_pct = 10
+concurrency_base = 8
+killswitch = "lane"
+prewarm = true
+probation_stages = [25, 50, 100]
+
+# IMMUTABLE_ISLAND accounts (locked_region = true): never prewarmed (F4), low concurrency.
+[profiles.island]
+canary_pct = 5
+blast_threshold_pct = 10
+concurrency_base = 2
+killswitch = "lane"
+prewarm = false
+probation_stages = [25, 50, 100]
+
+[[assign]]
+match = { id = "acc_uk_*" }
+profile = "island"
