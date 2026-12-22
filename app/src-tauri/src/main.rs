@@ -18,7 +18,7 @@ use tauri::{LogicalSize, Manager, PhysicalPosition, WebviewWindow, WindowEvent};
 use window_state::{ViewMode, WindowSettings};
 
 use ipplane_control_plane::accounts_edit::{self, Applied, EditError, EditRequest};
-use ipplane_control_plane::cli::{load_fleet_config, system_resolver};
+use ipplane_control_plane::cli::load_fleet_config;
 use ipplane_control_plane::fleet::{proxy_endpoint, FleetPlan};
 use ipplane_control_plane::geo::{
     mismatch_label, normalize, verdict, CachedLookup, CountryLookup, GeoDb, GeoVerdict,
@@ -131,7 +131,7 @@ fn tool(name: &str) -> PathBuf {
 }
 
 fn plan() -> Result<FleetPlan, String> {
-    let cfg = load_fleet_config(&root(), &system_resolver)?;
+    let cfg = load_fleet_config(&root(), &resolve_system)?;
     FleetPlan::build(&cfg).map_err(|e| e.to_string())
 }
 
@@ -458,8 +458,10 @@ fn enrich_geo(st: &AppState, rows: &mut [AccountRow]) -> &'static str {
     geo.inner().status()
 }
 
-fn resolve_system(host: &str, port: u16) -> Option<std::net::IpAddr> {
-    system_resolver(host, port)
+/// Host names are never resolved behind the operator's back: only an explicit `resolved_ip` in
+/// accounts.yaml counts (same rule as `ipplane` without `--resolve-dns`).
+fn resolve_system(_host: &str, _port: u16) -> Option<std::net::IpAddr> {
+    None
 }
 
 fn now_ms() -> u64 {

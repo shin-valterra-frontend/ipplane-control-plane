@@ -145,6 +145,7 @@ mod tests {
             proxy_url: "socks5://203.0.113.1:1080".into(),
             note: None,
             group: None,
+            resolved_ip: None,
         }
     }
 

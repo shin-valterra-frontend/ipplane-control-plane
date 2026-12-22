@@ -231,6 +231,7 @@ mod tests {
             proxy_url: url.into(),
             note: None,
             group: None,
+            resolved_ip: None,
         }
     }
 

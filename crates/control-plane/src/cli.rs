@@ -265,12 +265,30 @@ pub fn load_fleet_config(
     root: &Path,
     resolve: &dyn Fn(&str, u16) -> Option<IpAddr>,
 ) -> Result<FleetConfig, String> {
+    load_fleet_config_from(root, None, resolve)
+}
+
+/// Like [`load_fleet_config`] but reading the accounts from `accounts_file` when given (instead
+/// of `docs/accounts.yaml` under `root`). The file actually loaded is logged at INFO.
+///
+/// # Errors
+/// A message naming the file that could not be loaded or validated.
+pub fn load_fleet_config_from(
+    root: &Path,
+    accounts_file: Option<&Path>,
+    resolve: &dyn Fn(&str, u16) -> Option<IpAddr>,
+) -> Result<FleetConfig, String> {
     // policy and presets first, so their errors are reported before the accounts file's
     let policy = load_policy(&root.join("policy.toml")).map_err(|e| format!("policy.toml: {e}"))?;
     let presets =
         load_presets(&root.join("presets.toml")).map_err(|e| format!("presets.toml: {e}"))?;
-    let accounts = load_accounts(&root.join("docs/accounts.yaml"))
-        .map_err(|e| format!("accounts.yaml: {e}"))?;
+    let file = accounts_file.map_or_else(|| root.join("docs/accounts.yaml"), Path::to_path_buf);
+    let accounts = load_accounts(&file).map_err(|e| format!("accounts.yaml: {e}"))?;
+    eprintln!(
+        "INFO accounts file: {} ({} account(s))",
+        file.display(),
+        accounts.len()
+    );
     Ok(assemble(policy, presets, accounts, resolve))
 }
 
@@ -300,6 +318,19 @@ fn assemble(
     let mut cache: HashMap<(String, u16), Option<IpAddr>> = HashMap::new();
     for acc in &accounts {
         if let Err(KillError::Unresolved(_)) = lane_of(acc, None) {
+            // an explicit `resolved_ip` from the operator wins and needs no DNS lookup
+            if let Some(ip) = acc
+                .resolved_ip
+                .as_deref()
+                .and_then(|s| s.trim().parse::<IpAddr>().ok())
+            {
+                eprintln!(
+                    "INFO resolve {}: dùng resolved_ip {} khai báo trong accounts.yaml",
+                    acc.id.0, ip
+                );
+                resolved.insert(acc.id.clone(), ip.to_canonical());
+                continue;
+            }
             if let Some((host, port)) = host_port(&acc.proxy_url) {
                 let ip = *cache
                     .entry((host.clone(), port))
@@ -467,6 +498,43 @@ mod tests {
         );
         assert_eq!(host_port("socks5://h:9"), Some(("h".to_owned(), 9)));
         assert_eq!(host_port("garbage"), None);
+    }
+
+    #[test]
+    fn resolved_ip_unblocks_a_hostname_without_dns_and_is_validated() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir_all(root.join("docs")).unwrap();
+        std::fs::write(
+            root.join("policy.toml"),
+            include_str!("../../../policy.toml"),
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("presets.toml"),
+            include_str!("../../../presets.toml"),
+        )
+        .unwrap();
+        let y = "accounts:\n  - {id: a, region: Us, locked_region: false, asn: 1, proxy_url: \"socks5://h.example:1080\", resolved_ip: \"198.51.100.7\"}\n  - {id: b, region: Us, locked_region: false, asn: 1, proxy_url: \"socks5://h2.example:1080\", resolved_ip: \"not-an-ip\"}\n  - {id: c, region: Us, locked_region: false, asn: 1, proxy_url: \"socks5://h3.example:1080\"}\n";
+        let f = root.join("custom.yaml");
+        std::fs::write(&f, y).unwrap();
+        let asked = std::cell::RefCell::new(Vec::new());
+        let cfg = load_fleet_config_from(root, Some(&f), &|h, _| {
+            asked.borrow_mut().push(h.to_owned());
+            None
+        })
+        .unwrap();
+        assert_eq!(
+            *asked.borrow(),
+            ["h2.example", "h3.example"],
+            "a valid resolved_ip needs no DNS"
+        );
+        assert_eq!(cfg.accounts.len(), 3);
+        assert_eq!(cfg.resolved.len(), 1);
+        assert_eq!(
+            cfg.resolved[&AccountId("a".into())],
+            "198.51.100.7".parse::<IpAddr>().unwrap()
+        );
     }
 
     #[test]

@@ -22,6 +22,7 @@ fn acc(id: &str, region: Region, locked: bool, asn: u32) -> Account {
         proxy_url: "socks5://x:1".into(),
         note: None,
         group: None,
+        resolved_ip: None,
     }
 }
 

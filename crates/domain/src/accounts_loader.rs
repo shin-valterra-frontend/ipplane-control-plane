@@ -64,6 +64,10 @@ pub struct Account {
     /// Optional operator grouping (e.g. `ig`, `fb`, `muse`) used for fleet summaries.
     #[serde(default)]
     pub group: Option<String>,
+    /// Explicit IP of a host-name `proxy_url`, written by the operator (audit trail). It is the
+    /// only way a host name counts as resolved without a DNS lookup.
+    #[serde(default)]
+    pub resolved_ip: Option<String>,
 }
 
 #[derive(serde::Deserialize)]

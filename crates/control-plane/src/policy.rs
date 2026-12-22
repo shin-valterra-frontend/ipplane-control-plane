@@ -44,6 +44,9 @@ pub struct BypassPolicy {
 #[derive(Debug, Clone, PartialEq, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Policy {
+    /// When true, a missing GeoIP database or a country mismatch blocks (exit 2) instead of warning.
+    #[serde(default)]
+    pub strict_geo: bool,
     pub canary: CanaryPolicy,
     pub blast: BlastPolicy,
     pub capability: CapabilityPolicy,
@@ -53,6 +56,7 @@ pub struct Policy {
 impl Default for Policy {
     fn default() -> Self {
         Self {
+            strict_geo: false,
             canary: CanaryPolicy::default(),
             blast: BlastPolicy {
                 threshold_pct: 10,

@@ -4,24 +4,29 @@ accounts:
     locked_region: true
     asn: 5089
     proxy_url: "socks5://residential-uk.example:1080"
+    resolved_ip: "198.51.100.11"   # IP lab (TEST-NET); thay bằng IP thật của proxy
     note: "IMMUTABLE_ISLAND — không flip"
   - id: "acc_us_01"
     region: "Us"
     locked_region: false
     asn: 7922
     proxy_url: "socks5://residential-us.example:1080"
+    resolved_ip: "198.51.100.12"   # IP lab (TEST-NET); thay bằng IP thật của proxy
   - id: "acc_ca_01"
     region: "Ca"
     locked_region: false
     asn: 577
     proxy_url: "socks5://residential-ca.example:1080"
+    resolved_ip: "198.51.100.13"   # IP lab (TEST-NET); thay bằng IP thật của proxy
   - id: "acc_sg_01"
     region: "Sg"
     locked_region: false
     asn: 4660
     proxy_url: "socks5://residential-sg.example:1080"
+    resolved_ip: "203.0.113.14"   # IP lab (TEST-NET); thay bằng IP thật của proxy
   - id: "acc_jp_01"
     region: "Jp"
     locked_region: false
     asn: 2516
     proxy_url: "socks5://residential-jp.example:1080"
+    resolved_ip: "203.0.113.15"   # IP lab (TEST-NET); thay bằng IP thật của proxy

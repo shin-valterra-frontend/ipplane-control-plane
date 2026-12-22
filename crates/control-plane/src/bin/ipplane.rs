@@ -14,10 +14,10 @@
 
 use std::path::PathBuf;
 
-use ipplane_control_plane::cli::{load_fleet_config, system_resolver};
+use ipplane_control_plane::cli::{load_fleet_config_from, system_resolver};
 use ipplane_control_plane::fleet::{FleetConfig, FleetPlan};
 
-const USAGE: &str = "usage: ipplane <validate|plan|run|cleanup> [--root DIR] [--ttl-ms N] [--journal FILE] [--allow-issues] [--force] [--headless]";
+const USAGE: &str = "usage: ipplane <validate|plan|run|cleanup> [--root DIR] [--ttl-ms N] [--journal FILE] [--allow-issues] [--force] [--headless] [--accounts-file FILE] [--resolve-dns]";
 
 #[derive(Debug, PartialEq, Eq)]
 struct Opts {
@@ -28,6 +28,8 @@ struct Opts {
     allow_issues: bool,
     force: bool,
     headless: bool,
+    accounts_file: Option<PathBuf>,
+    resolve_dns: bool,
 }
 
 fn parse_opts(args: &[String]) -> Result<Opts, String> {
@@ -44,6 +46,8 @@ fn parse_opts(args: &[String]) -> Result<Opts, String> {
         allow_issues: false,
         force: false,
         headless: false,
+        accounts_file: None,
+        resolve_dns: false,
     };
     while let Some(a) = it.next() {
         match a.as_str() {
@@ -61,6 +65,12 @@ fn parse_opts(args: &[String]) -> Result<Opts, String> {
             "--allow-issues" => o.allow_issues = true,
             "--force" => o.force = true,
             "--headless" => o.headless = true,
+            "--accounts-file" => {
+                o.accounts_file = Some(PathBuf::from(
+                    it.next().ok_or("--accounts-file needs a file")?,
+                ));
+            }
+            "--resolve-dns" => o.resolve_dns = true,
             other => return Err(format!("unknown option `{other}`; {USAGE}")),
         }
     }
@@ -69,7 +79,7 @@ fn parse_opts(args: &[String]) -> Result<Opts, String> {
 
 /// 2 = unprotected accounts, 3 = only country mismatches (a warning), 0 = clean.
 fn exit_code(issues: usize, geo_mismatches: usize) -> i32 {
-    if issues > 0 {
+    if issues > 0 || geo_mismatches >= 1_000_000 {
         2
     } else if geo_mismatches > 0 {
         3
@@ -79,19 +89,43 @@ fn exit_code(issues: usize, geo_mismatches: usize) -> i32 {
 }
 
 /// Print GeoIP findings (offline database next to `policy.toml`) and return the mismatch count.
-fn print_geo(root: &std::path::Path, plan: &FleetPlan) -> usize {
+fn print_geo(root: &std::path::Path, plan: &FleetPlan, strict: bool) -> usize {
     use ipplane_control_plane::geo::{check_plan, render_findings, GeoDb, GeoVerdict};
     let db = GeoDb::load_from_root(root);
     let findings = check_plan(plan, &db);
     print!("{}", render_findings(db.status(), &findings));
-    findings
+    let mismatches = findings
         .iter()
         .filter(|f| matches!(f.verdict, GeoVerdict::Mismatch { .. }))
-        .count()
+        .count();
+    // strict_geo: a missing database counts as a blocking finding too
+    if strict && db.status() != "loaded" {
+        println!("BLOCK strict_geo: chưa có DB GeoIP ({})", db.status());
+        return mismatches.max(1) + 1_000_000;
+    }
+    mismatches
+}
+
+/// Host names are never resolved behind the operator's back: DNS runs only with `--resolve-dns`
+/// (and is then logged). Otherwise a host name needs an explicit `resolved_ip` in accounts.yaml.
+fn resolver(o: &Opts) -> impl Fn(&str, u16) -> Option<std::net::IpAddr> {
+    resolver_for(o.resolve_dns)
+}
+
+fn resolver_for(on: bool) -> impl Fn(&str, u16) -> Option<std::net::IpAddr> {
+    move |h, p| {
+        if on {
+            let r = system_resolver(h, p);
+            eprintln!("INFO resolve DNS {h}:{p} -> {r:?} (--resolve-dns)");
+            r
+        } else {
+            None
+        }
+    }
 }
 
 fn load(o: &Opts) -> Result<(FleetConfig, FleetPlan), String> {
-    let cfg = load_fleet_config(&o.root, &system_resolver)?;
+    let cfg = load_fleet_config_from(&o.root, o.accounts_file.as_deref(), &resolver(o))?;
     let plan = FleetPlan::build(&cfg).map_err(|e| e.to_string())?;
     Ok((cfg, plan))
 }
@@ -107,7 +141,7 @@ fn real_main(args: &[String]) -> i32 {
     match o.cmd.as_str() {
         "cleanup" => cleanup(&o),
         "validate" | "plan" | "run" => {
-            let (_, plan) = match load(&o) {
+            let (cfg, plan) = match load(&o) {
                 Ok(v) => v,
                 Err(e) => {
                     eprintln!("ipplane: {e}");
@@ -125,12 +159,12 @@ fn real_main(args: &[String]) -> i32 {
                     for (acc, msg) in &issues {
                         println!("UNPROTECTED {}: {msg}", acc.0);
                     }
-                    let mismatches = print_geo(&o.root, &plan);
+                    let mismatches = print_geo(&o.root, &plan, cfg.policy.strict_geo);
                     exit_code(issues.len(), mismatches)
                 }
                 "plan" => {
                     print!("{}", plan.render());
-                    let mismatches = print_geo(&o.root, &plan);
+                    let mismatches = print_geo(&o.root, &plan, cfg.policy.strict_geo);
                     exit_code(issues.len(), mismatches)
                 }
                 _ => {
@@ -186,9 +220,10 @@ fn run_fleet<B: ipplane_control_plane::fleet::FleetBackend>(
     };
     // `reload-account <id>` re-reads the files under --root, so an edit saved by the GUI can be
     // applied to one running account without a restart.
-    let root = o.root.clone();
+    let (root, accounts_file, dns) = (o.root.clone(), o.accounts_file.clone(), o.resolve_dns);
     fleet.set_reloader(Box::new(move || {
-        let cfg = load_fleet_config(&root, &system_resolver)?;
+        let r = resolver_for(dns);
+        let cfg = load_fleet_config_from(&root, accounts_file.as_deref(), &r)?;
         FleetPlan::build(&cfg).map_err(|e| e.to_string())
     }));
     println!("ipplane: running {n} account(s); commands: status, log, signal, check, reload-account, quit");
