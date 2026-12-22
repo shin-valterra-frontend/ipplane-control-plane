@@ -4,3 +4,4 @@
 *.wal.tmp
 /.superpowers/
 /dist
+filters.xml
