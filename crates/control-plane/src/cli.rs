@@ -126,12 +126,25 @@ pub fn execute<B: FleetBackend>(fleet: &mut Fleet<B>, cmd: &Command) -> Result<S
                     })
                 })
                 .collect();
+            let details = fleet.account_details();
+            let samples = details.iter().filter(|a| a.plan_state == "sample").count();
+            let excluded = details
+                .iter()
+                .filter(|a| a.plan_state == "excluded")
+                .count();
             let active = rows
                 .iter()
                 .filter(|r| r.state == ipplane_domain::session_state::SessionState::Active)
+                .filter(|r| {
+                    details
+                        .iter()
+                        .any(|a| a.id == r.account && a.plan_state == "active")
+                })
                 .count();
             Ok(serde_json::json!({
-                "total": rows.len(),
+                "total": rows.len() - samples,
+                "samples": samples,
+                "excluded": excluded,
                 "active": active,
                 "blocked": rows.iter().filter(|r| r.lane_blocked).count(),
                 "paused": fleet.is_paused(),
@@ -146,6 +159,7 @@ pub fn execute<B: FleetBackend>(fleet: &mut Fleet<B>, cmd: &Command) -> Result<S
                             "endpoint": a.endpoint, "ip": a.ip.map(|i| i.to_string()),
                             "state": format!("{:?}", a.state), "blocked": a.lane_blocked,
                             "locked": a.locked,
+                            "planState": a.plan_state, "excludeReason": a.exclude_reason,
                         })
                     })
                     .collect::<Vec<_>>(),

@@ -17,7 +17,7 @@ use std::path::PathBuf;
 use ipplane_control_plane::cli::{load_fleet_config_from, system_resolver};
 use ipplane_control_plane::fleet::{FleetConfig, FleetPlan};
 
-const USAGE: &str = "usage: ipplane <validate|plan|run|cleanup|pool list|pool validate|pool add|pool sync|accounts sample> [--root DIR] [--ttl-ms N] [--journal FILE] [--allow-issues] [--force] [--headless] [--accounts-file FILE] [--resolve-dns] [pool add --id ID --country CC [--subdivision CC-XX] [--city C] [--asn N] [--cidr C].. [--proxy URL [--resolved-ip IP]].. | pool sync --preset FILE] [--yes] [accounts sample --count N --out FILE]";
+const USAGE: &str = "usage: ipplane <validate|plan|run|cleanup|pool list|pool validate|pool add|pool sync|accounts sample> [--root DIR] [--ttl-ms N] [--journal FILE] [--allow-issues] [--force] [--headless] [--accounts-file FILE] [--resolve-dns] [--partial] [pool add --id ID --country CC [--subdivision CC-XX] [--city C] [--asn N] [--cidr C].. [--proxy URL [--resolved-ip IP]].. | pool sync --preset FILE] [--yes] [accounts sample --count N --out FILE]";
 
 #[derive(Debug, PartialEq, Eq)]
 struct Opts {
@@ -30,6 +30,7 @@ struct Opts {
     headless: bool,
     accounts_file: Option<PathBuf>,
     resolve_dns: bool,
+    partial: bool,
     sub: Option<String>,
     pool: PoolArgs,
     count: Option<usize>,
@@ -119,6 +120,7 @@ fn parse_opts(args: &[String]) -> Result<Opts, String> {
         headless: false,
         accounts_file: None,
         resolve_dns: false,
+        partial: false,
         sub,
         pool: PoolArgs::default(),
         count: None,
@@ -138,6 +140,7 @@ fn parse_opts(args: &[String]) -> Result<Opts, String> {
                     .ok_or("--ttl-ms needs a number of at least 3")?;
             }
             "--allow-issues" => o.allow_issues = true,
+            "--partial" => o.partial = true,
             "--force" => o.force = true,
             "--headless" => o.headless = true,
             "--accounts-file" => {
@@ -446,8 +449,23 @@ fn pool_exit(issues: &[ipplane_domain::geo_pools::PoolIssue], strict: bool, bann
 
 fn load(o: &Opts) -> Result<(FleetConfig, FleetPlan), String> {
     let cfg = load_fleet_config_from(&o.root, o.accounts_file.as_deref(), &resolver(o))?;
-    let plan = FleetPlan::build(&cfg).map_err(|e| e.to_string())?;
+    let mut plan = FleetPlan::build(&cfg).map_err(|e| e.to_string())?;
+    if o.partial {
+        announce_partial(&mut plan);
+    }
     Ok((cfg, plan))
+}
+
+/// Partial mode: accounts with a problem are left out of the run (EXCLUDED), each one listed.
+fn announce_partial(plan: &mut FleetPlan) {
+    let before: Vec<_> = plan.issues();
+    let n = plan.exclude_unsafe();
+    if n > 0 {
+        println!("PARTIAL: {n} tài khoản bị loại khỏi lượt chạy (EXCLUDED):");
+        for (id, why) in before {
+            println!("  EXCLUDED {}: {why}", id.0);
+        }
+    }
 }
 
 fn real_main(args: &[String]) -> i32 {
@@ -498,7 +516,7 @@ fn real_main(args: &[String]) -> i32 {
                 _ => {
                     if !issues.is_empty() && !o.allow_issues {
                         eprintln!(
-                            "ipplane: refusing to run with {} issue(s); fix them (see `ipplane validate`) or pass --allow-issues",
+                            "ipplane: refusing to run with {} issue(s); fix them (see `ipplane validate`), or pass --partial (run only the safe accounts, the rest are EXCLUDED) or --allow-issues (legacy: run anyway, unsafe accounts stay UNPROTECTED)",
                             issues.len()
                         );
                         return 2;
@@ -548,11 +566,20 @@ fn run_fleet<B: ipplane_control_plane::fleet::FleetBackend>(
     };
     // `reload-account <id>` re-reads the files under --root, so an edit saved by the GUI can be
     // applied to one running account without a restart.
-    let (root, accounts_file, dns) = (o.root.clone(), o.accounts_file.clone(), o.resolve_dns);
+    let (root, accounts_file, dns, partial) = (
+        o.root.clone(),
+        o.accounts_file.clone(),
+        o.resolve_dns,
+        o.partial,
+    );
     fleet.set_reloader(Box::new(move || {
         let r = resolver_for(dns);
         let cfg = load_fleet_config_from(&root, accounts_file.as_deref(), &r)?;
-        FleetPlan::build(&cfg).map_err(|e| e.to_string())
+        let mut plan = FleetPlan::build(&cfg).map_err(|e| e.to_string())?;
+        if partial {
+            plan.exclude_unsafe();
+        }
+        Ok(plan)
     }));
     println!("ipplane: running {n} account(s); commands: status, log, signal, check, reload-account, quit");
     let (tx, rx) = mpsc::channel();

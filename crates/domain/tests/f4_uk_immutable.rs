@@ -24,6 +24,8 @@ fn acc(id: &str, region: Region, locked: bool, asn: u32) -> Account {
         group: None,
         resolved_ip: None,
         pool: None,
+        sample: false,
+        exclude: false,
     }
 }
 

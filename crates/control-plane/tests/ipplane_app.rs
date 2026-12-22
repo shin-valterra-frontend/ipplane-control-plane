@@ -119,6 +119,21 @@ fn usage_on_bad_arguments() {
 }
 
 #[test]
+fn partial_runs_only_the_safe_accounts_and_lists_the_excluded_ones() {
+    let dir = tempfile::tempdir().unwrap();
+    write_config(
+        dir.path(),
+        "socks5://203.0.113.1:1080",
+        "socks5://no-such-host.invalid:1080",
+    );
+    let o = run(&["plan", "--partial"], dir.path());
+    let out = text(&o.stdout);
+    assert!(out.contains("EXCLUDED"), "{out}");
+    assert!(out.contains("PARTIAL: 1 tài khoản bị loại"), "{out}");
+    assert_eq!(o.status.code(), Some(0), "{}{}", out, text(&o.stderr));
+}
+
+#[test]
 fn run_refuses_to_start_with_issues_unless_allowed() {
     let dir = tempfile::tempdir().unwrap();
     write_config(

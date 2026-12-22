@@ -72,6 +72,13 @@ pub struct Account {
     /// lie inside the pool's CIDRs.
     #[serde(default)]
     pub pool: Option<String>,
+    /// A template / example entry: never run, never counted, never an error.
+    #[serde(default)]
+    pub sample: bool,
+    /// The operator parks this account: it is left out of the run and, when its lane is known,
+    /// blocked hard so no traffic leaks while it is out.
+    #[serde(default)]
+    pub exclude: bool,
 }
 
 #[derive(serde::Deserialize)]

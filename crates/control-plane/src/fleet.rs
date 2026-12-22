@@ -111,6 +111,18 @@ pub struct AccountPlan {
     /// `None` when no safe lane exists; the account then cannot be killed fail-closed.
     pub lane: Option<Lane>,
     pub issues: Vec<String>,
+    /// ACTIVE (protected, runs), EXCLUDED (left out and hard-blocked when its lane is known) or
+    /// SAMPLE (template entry, ignored).
+    pub state: PlanState,
+}
+
+/// What a run does with one account.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PlanState {
+    Active,
+    /// Left out of the run; the text says why.
+    Excluded(String),
+    Sample,
 }
 
 /// A validated, dry-runnable fleet configuration.
@@ -168,6 +180,7 @@ impl FleetPlan {
                 profile: profile.clone(),
                 lane,
                 issues,
+                state: PlanState::Active,
             });
         }
         // Two accounts on one lane: killing either would kill both, so neither gets a lane.
@@ -190,6 +203,14 @@ impl FleetPlan {
                 entries[i].lane = None;
             }
         }
+        for e in &mut entries {
+            if e.account.sample {
+                e.state = PlanState::Sample;
+                e.issues.clear(); // templates are never an error
+            } else if e.account.exclude {
+                e.state = PlanState::Excluded("tạm loại theo cấu hình (exclude: true)".into());
+            }
+        }
         Ok(Self {
             entries,
             bypass,
@@ -197,11 +218,35 @@ impl FleetPlan {
         })
     }
 
-    /// Every per-account problem, in account order.
+    /// Partial mode (operator opt-in): every account that still has a problem becomes EXCLUDED
+    /// instead of blocking the whole run. Returns how many were excluded.
+    pub fn exclude_unsafe(&mut self) -> usize {
+        let mut n = 0;
+        for e in &mut self.entries {
+            if e.state == PlanState::Active && !e.issues.is_empty() {
+                e.state = PlanState::Excluded(e.issues[0].clone());
+                n += 1;
+            }
+        }
+        n
+    }
+
+    /// Accounts that take part in a run (not samples, not excluded).
+    #[must_use]
+    pub fn active(&self) -> Vec<&AccountPlan> {
+        self.entries
+            .iter()
+            .filter(|e| e.state == PlanState::Active)
+            .collect()
+    }
+
+    /// Every per-account problem that blocks a run, in account order. Samples never count and
+    /// excluded accounts are accepted.
     #[must_use]
     pub fn issues(&self) -> Vec<(AccountId, String)> {
         self.entries
             .iter()
+            .filter(|e| e.state == PlanState::Active)
             .flat_map(|e| e.issues.iter().map(|m| (e.id.clone(), m.clone())))
             .collect()
     }
@@ -210,15 +255,24 @@ impl FleetPlan {
     #[must_use]
     pub fn render(&self) -> String {
         use std::fmt::Write as _;
-        let bad = self.entries.iter().filter(|e| e.lane.is_none()).count();
+        let counted: Vec<&AccountPlan> = self
+            .entries
+            .iter()
+            .filter(|e| e.state != PlanState::Sample)
+            .collect();
+        let bad = counted.iter().filter(|e| e.lane.is_none()).count();
+        let samples = self.entries.len() - counted.len();
         let mut out = String::new();
         let _ = writeln!(out, "IppLane fleet plan (dry-run, nothing applied)");
         let _ = writeln!(
             out,
             "accounts: {} (protected: {}, unprotected: {bad})",
-            self.entries.len(),
-            self.entries.len() - bad
+            counted.len(),
+            counted.len() - bad
         );
+        if samples > 0 {
+            let _ = writeln!(out, "samples (ignored, not counted): {samples}");
+        }
         let _ = writeln!(out, "blast threshold: {}%", self.policy.blast.threshold_pct);
         let _ = writeln!(out, "bypass rules:");
         for r in plan_bypass_filters(&self.bypass) {
@@ -231,10 +285,15 @@ impl FleetPlan {
                 |l| format!("lane {}:{}", l.ip, l.port),
             );
             let island = if e.locked { " [IMMUTABLE_ISLAND]" } else { "" };
+            let tag = match &e.state {
+                PlanState::Active => String::new(),
+                PlanState::Sample => " [SAMPLE]".to_owned(),
+                PlanState::Excluded(_) => " [EXCLUDED]".to_owned(),
+            };
             let _ = writeln!(
                 out,
-                "  {:<14} {:<10} {}{}",
-                e.id.0, e.profile_name, lane, island
+                "  {:<14} {:<10} {}{}{}",
+                e.id.0, e.profile_name, lane, island, tag
             );
         }
         out
@@ -266,6 +325,10 @@ pub struct AccountDetail {
     pub state: SessionState,
     pub lane_blocked: bool,
     pub locked: bool,
+    /// `active`, `excluded` or `sample`.
+    pub plan_state: &'static str,
+    /// Why an excluded account was left out.
+    pub exclude_reason: Option<String>,
 }
 
 /// `host:port` of a proxy URL with any `user:pass@` removed (never show credentials).
@@ -364,6 +427,7 @@ impl<B: FleetBackend> Fleet<B> {
             log: Vec::new(),
         };
         fleet.journal_append("fleet.start", serde_json_value(fleet.plan.entries.len()))?;
+        fleet.block_excluded()?;
         Ok(fleet)
     }
 
@@ -516,6 +580,49 @@ impl<B: FleetBackend> Fleet<B> {
         Ok(())
     }
 
+    /// EXCLUDED accounts whose lane is known are blocked hard (same single sublayer and weight
+    /// as any lane BLOCK, below every PERMIT, so Control/media bypass still wins). Without a
+    /// lane there is nothing to target: the account is reported, never silently "protected".
+    fn block_excluded(&mut self) -> Result<(), FleetError> {
+        let todo: Vec<(AccountId, Option<Lane>, bool)> = self
+            .plan
+            .entries
+            .iter()
+            .filter(|e| matches!(e.state, PlanState::Excluded(_)))
+            .map(|e| (e.id.clone(), e.lane.clone(), e.locked))
+            .collect();
+        for (who, lane, locked) in todo {
+            let Some(lane) = lane else {
+                self.log.push(format!(
+                    "{}: EXCLUDED nhưng chưa có IP nên không chặn được lưu lượng của nó",
+                    who.0
+                ));
+                continue;
+            };
+            let block = LaneBlock {
+                account: who.clone(),
+                ip: lane.ip,
+                port: lane.port,
+                weight: LANE_BLOCK_WEIGHT,
+                locked,
+            };
+            match self.backend.kill_lane(&block) {
+                Ok(()) => {
+                    if let Some(st) = self.state.get_mut(&who) {
+                        st.blocked = true;
+                    }
+                    self.log
+                        .push(format!("{}: EXCLUDED, đã chặn cứng lane", who.0));
+                    self.journal_append("lane.exclude", serde_json_value(&who.0))?;
+                }
+                Err(e) => self
+                    .log
+                    .push(format!("{}: exclude-block failed: {e}", who.0)),
+            }
+        }
+        Ok(())
+    }
+
     fn kill_lane_if_configured(&mut self, who: &AccountId) -> Result<(), FleetError> {
         let (mode, lane, locked) = {
             let e = self.entry(who)?;
@@ -551,6 +658,15 @@ impl<B: FleetBackend> Fleet<B> {
 
     fn release_lane(&mut self, who: &AccountId) -> Result<(), FleetError> {
         if !self.state.get(who).is_some_and(|s| s.blocked) {
+            return Ok(());
+        }
+        // an EXCLUDED account stays blocked until the operator changes the plan
+        if self
+            .plan
+            .entries
+            .iter()
+            .any(|e| &e.id == who && matches!(e.state, PlanState::Excluded(_)))
+        {
             return Ok(());
         }
         match self.backend.release_lane(who) {
@@ -782,6 +898,15 @@ impl<B: FleetBackend> Fleet<B> {
                     state: st.session,
                     lane_blocked: st.blocked,
                     locked: e.locked,
+                    plan_state: match e.state {
+                        PlanState::Active => "active",
+                        PlanState::Excluded(_) => "excluded",
+                        PlanState::Sample => "sample",
+                    },
+                    exclude_reason: match &e.state {
+                        PlanState::Excluded(r) => Some(r.clone()),
+                        _ => None,
+                    },
                 }
             })
             .collect()
@@ -793,6 +918,9 @@ impl<B: FleetBackend> Fleet<B> {
         let mut map: std::collections::BTreeMap<String, GroupRow> =
             std::collections::BTreeMap::new();
         for e in &self.plan.entries {
+            if e.state == PlanState::Sample {
+                continue; // templates never count
+            }
             let name = e
                 .account
                 .group
@@ -805,6 +933,9 @@ impl<B: FleetBackend> Fleet<B> {
                 dead: 0,
             });
             row.accounts += 1;
+            if matches!(e.state, PlanState::Excluded(_)) {
+                continue; // parked: counted as an account, never as active
+            }
             match self.state[&e.id].session {
                 SessionState::Active => row.active += 1,
                 SessionState::Failover | SessionState::Quarantined => row.dead += 1,
@@ -855,6 +986,11 @@ mod tests {
     const POLICY: &str = include_str!("../../../policy.toml");
     const PRESETS: &str = include_str!("../../../presets.toml");
     const ACCOUNTS: &str = include_str!("../../../docs/accounts.yaml");
+
+    /// The shipped file marks its five entries `sample: true`; most tests want them live.
+    fn accounts_active() -> String {
+        ACCOUNTS.replace("sample: true", "sample: false")
+    }
 
     #[derive(Clone, Default)]
     struct Fake {
@@ -938,7 +1074,7 @@ mod tests {
     }
 
     fn running() -> (Fleet<Fake>, Fake, ManualClock) {
-        let cfg = config(ACCOUNTS);
+        let cfg = config(&accounts_active());
         let plan = FleetPlan::build(&cfg).unwrap();
         let fake = Fake::default();
         let clock = ManualClock::new(1_000_000);
@@ -960,7 +1096,7 @@ mod tests {
 
     #[test]
     fn plan_resolves_profiles_and_lanes_for_every_account() {
-        let plan = FleetPlan::build(&config(ACCOUNTS)).unwrap();
+        let plan = FleetPlan::build(&config(&accounts_active())).unwrap();
         assert_eq!(plan.entries.len(), 5);
         assert!(plan.issues().is_empty(), "{:?}", plan.issues());
         let uk = plan.entries.iter().find(|e| e.id.0 == "acc_uk_01").unwrap();
@@ -969,9 +1105,79 @@ mod tests {
         assert_eq!(plan.entries[1].profile_name, "standard");
     }
 
+    // ---------- sample / excluded / partial ----------
+
+    fn yaml_with(extra: &str) -> String {
+        format!("accounts:\n  - {{id: a_ok, region: Us, locked_region: false, asn: 1, proxy_url: \"socks5://h1.example:1080\"}}\n  - {{id: b_ok, region: Ca, locked_region: false, asn: 2, proxy_url: \"socks5://h2.example:1080\"}}\n{extra}")
+    }
+
+    #[test]
+    fn sample_accounts_are_never_an_issue_never_counted_and_never_blocked() {
+        let y = yaml_with("  - {id: acc_uk_demo, region: Uk, locked_region: true, asn: 3, proxy_url: \"socks5://residential-uk.example:1080\", sample: true}\n");
+        let mut cfg = config(&y);
+        cfg.resolved.remove(&id("acc_uk_demo"));
+        let plan = FleetPlan::build(&cfg).unwrap();
+        assert_eq!(plan.entries[2].state, PlanState::Sample);
+        assert!(plan.issues().is_empty(), "{:?}", plan.issues());
+        assert_eq!(plan.active().len(), 2);
+        let fake = Fake::default();
+        let fleet = Fleet::start(plan, fake.clone(), Arc::new(ManualClock::new(1)), None).unwrap();
+        assert_eq!(fake.events(), vec!["bypass:4"], "no rule for a sample");
+        assert_eq!(
+            fleet.group_status().iter().map(|g| g.accounts).sum::<u32>(),
+            2
+        );
+    }
+
+    #[test]
+    fn excluded_account_with_a_known_lane_is_hard_blocked_and_stays_blocked() {
+        let y = yaml_with("  - {id: parked, region: Us, locked_region: false, asn: 3, proxy_url: \"socks5://h3.example:1080\", exclude: true}\n");
+        let plan = FleetPlan::build(&config(&y)).unwrap();
+        assert!(matches!(plan.entries[2].state, PlanState::Excluded(_)));
+        let fake = Fake::default();
+        let mut fleet =
+            Fleet::start(plan, fake.clone(), Arc::new(ManualClock::new(1)), None).unwrap();
+        assert!(
+            fake.events()
+                .iter()
+                .any(|e| e.contains("kill") && e.contains("parked")),
+            "{:?}",
+            fake.events()
+        );
+        // an operator "clean" check must not lift the block of a parked account
+        let _ = fleet.on_check(&id("parked"), CheckResult::Clean);
+        assert!(
+            !fake.events().iter().any(|e| e.starts_with("release")),
+            "{:?}",
+            fake.events()
+        );
+    }
+
+    #[test]
+    fn partial_mode_excludes_unsafe_accounts_without_a_lane_and_says_it_cannot_block_them() {
+        let mut cfg = config(&yaml_with(""));
+        cfg.resolved.remove(&id("b_ok"));
+        let mut plan = FleetPlan::build(&cfg).unwrap();
+        assert_eq!(plan.issues().len(), 1, "fail-closed by default");
+        assert_eq!(plan.exclude_unsafe(), 1);
+        assert!(plan.issues().is_empty());
+        assert_eq!(plan.active().len(), 1);
+        let fake = Fake::default();
+        let fleet = Fleet::start(plan, fake.clone(), Arc::new(ManualClock::new(1)), None).unwrap();
+        assert!(fleet
+            .log()
+            .iter()
+            .any(|l| l.contains("b_ok") && l.contains("không chặn được")));
+        assert_eq!(
+            fake.events(),
+            vec!["bypass:4"],
+            "no IP, so no rule can be written"
+        );
+    }
+
     #[test]
     fn hostnames_without_resolution_are_per_account_issues_not_fatal() {
-        let mut cfg = config(ACCOUNTS);
+        let mut cfg = config(&accounts_active());
         cfg.resolved.remove(&id("acc_us_01"));
         let plan = FleetPlan::build(&cfg).unwrap();
         let issues = plan.issues();
@@ -986,7 +1192,7 @@ mod tests {
 
     #[test]
     fn shared_and_bypass_overlapping_lanes_are_flagged() {
-        let mut cfg = config(ACCOUNTS);
+        let mut cfg = config(&accounts_active());
         let same = cfg.resolved[&id("acc_us_01")];
         cfg.resolved.insert(id("acc_ca_01"), same);
         cfg.resolved
@@ -1001,7 +1207,7 @@ mod tests {
 
     #[test]
     fn invalid_presets_or_f4_violation_are_fatal() {
-        let mut cfg = config(ACCOUNTS);
+        let mut cfg = config(&accounts_active());
         cfg.presets = parse_presets(&PRESETS.replace("prewarm = false", "prewarm = true")).unwrap();
         assert!(matches!(
             FleetPlan::build(&cfg),
@@ -1011,7 +1217,7 @@ mod tests {
 
     #[test]
     fn dry_run_report_lists_every_account_and_marks_unprotected() {
-        let mut cfg = config(ACCOUNTS);
+        let mut cfg = config(&accounts_active());
         cfg.resolved.remove(&id("acc_us_01"));
         let text = FleetPlan::build(&cfg).unwrap().render();
         assert!(text.contains("accounts: 5"));
@@ -1228,7 +1434,7 @@ mod tests {
 
     #[test]
     fn group_status_counts_active_and_dead_accounts_per_group() {
-        let mut cfg = config(ACCOUNTS);
+        let mut cfg = config(&accounts_active());
         cfg.accounts[1].group = Some("ig".into());
         cfg.accounts[2].group = Some("ig".into());
         cfg.accounts[3].group = Some("fb".into());
@@ -1338,7 +1544,7 @@ mod tests {
 
     fn reloader_with(edit: impl Fn(&mut FleetConfig) + 'static) -> Reloader {
         Box::new(move || {
-            let mut cfg = config(ACCOUNTS);
+            let mut cfg = config(&accounts_active());
             edit(&mut cfg);
             FleetPlan::build(&cfg).map_err(|e| e.to_string())
         })
@@ -1428,7 +1634,7 @@ mod tests {
         fleet.set_reloader(reloader_with(|c| {
             set_proxy(c, "acc_ca_01", "socks5://203.0.113.11:1080")
         }));
-        let cfg = config(ACCOUNTS);
+        let cfg = config(&accounts_active());
         let us_ip = cfg.resolved[&id("acc_us_01")];
         fleet.set_reloader(reloader_with(move |c| {
             set_proxy(c, "acc_ca_01", &format!("socks5://{us_ip}:1080"))
@@ -1454,7 +1660,7 @@ mod tests {
         }));
         assert!(fleet.reload_account(&id("acc_us_01")).is_err());
         assert!(row(&fleet.status(), "acc_us_01").lane_blocked);
-        let old_ip = config(ACCOUNTS).resolved[&id("acc_us_01")];
+        let old_ip = config(&accounts_active()).resolved[&id("acc_us_01")];
         assert_eq!(fleet.plan.entries[1].lane.as_ref().unwrap().ip, old_ip);
     }
 
@@ -1471,7 +1677,7 @@ mod tests {
 
     #[test]
     fn duplicate_account_ids_are_fatal() {
-        let mut cfg = config(ACCOUNTS);
+        let mut cfg = config(&accounts_active());
         let dup = cfg.accounts[1].clone();
         cfg.accounts.push(dup);
         assert!(matches!(
@@ -1516,7 +1722,7 @@ mod tests {
     fn journal_records_kill_and_release() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("fleet.wal");
-        let cfg = config(ACCOUNTS);
+        let cfg = config(&accounts_active());
         let plan = FleetPlan::build(&cfg).unwrap();
         let journal = ipplane_domain::journal::Journal::open(&path).unwrap();
         let clock = ManualClock::new(1_000_000);
@@ -1537,7 +1743,7 @@ mod tests {
 
     #[test]
     fn asn_of_a_plan_entry_is_kept() {
-        let plan = FleetPlan::build(&config(ACCOUNTS)).unwrap();
+        let plan = FleetPlan::build(&config(&accounts_active())).unwrap();
         assert_eq!(plan.entries[0].asn, Asn(5089));
     }
 }

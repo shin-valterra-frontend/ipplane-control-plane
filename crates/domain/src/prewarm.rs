@@ -147,6 +147,8 @@ mod tests {
             group: None,
             resolved_ip: None,
             pool: None,
+            sample: false,
+            exclude: false,
         }
     }
 
