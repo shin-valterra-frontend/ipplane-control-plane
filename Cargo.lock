@@ -369,7 +369,7 @@ checksum = "cf370abdafd54d13e54a620e8c3e1145f28e46cc9d704bc6d94414559df41763"
 
 [[package]]
 name = "ipplane-control-plane"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "ed25519-dalek",
  "ipplane-domain",
@@ -388,7 +388,7 @@ dependencies = [
 
 [[package]]
 name = "ipplane-domain"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "crc32fast",
  "hex",
@@ -407,7 +407,7 @@ dependencies = [
 
 [[package]]
 name = "ipplane-platform"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "ipplane-domain",
  "parking_lot",
@@ -416,7 +416,7 @@ dependencies = [
 
 [[package]]
 name = "ipplane-proxy-adapters"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "hex",
  "hmac",
@@ -426,7 +426,7 @@ dependencies = [
 
 [[package]]
 name = "ipplane-ui"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "serde",
  "serde_json",

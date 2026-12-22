@@ -2,17 +2,22 @@ import { useState } from "react";
 import type { FleetApi } from "../api/types";
 import { vi } from "../i18n/vi";
 import { GeoPoolsPanel } from "./GeoPoolsPanel";
+import { PoolMatchPanel } from "./PoolMatchPanel";
 
 interface Props {
   trayOnMinimize: boolean;
   onToggleTray(on: boolean): void;
   api: FleetApi;
+  partialOptIn: boolean;
+  onTogglePartial(on: boolean): void;
+  autoDns: boolean;
+  onToggleAutoDns(on: boolean): void;
   accountsFile: string | null;
   onSetAccountsFile(path: string): void;
   onClose(): void;
 }
 
-export function HelpModal({ api, trayOnMinimize, onToggleTray, accountsFile, onSetAccountsFile, onClose }: Props) {
+export function HelpModal({ api, partialOptIn, onTogglePartial, autoDns, onToggleAutoDns, trayOnMinimize, onToggleTray, accountsFile, onSetAccountsFile, onClose }: Props) {
   const [file, setFile] = useState(accountsFile ?? "");
   return (
     <div role="dialog" aria-modal="true" aria-label={vi.helpTitle}
@@ -32,6 +37,23 @@ export function HelpModal({ api, trayOnMinimize, onToggleTray, accountsFile, onS
             <span style={{ width: 18, height: 18, borderRadius: "50%", background: "#F1F5F9" }} />
           </button>
         </div>
+        {([
+          [vi.partialLabel, vi.partialSetting, partialOptIn, onTogglePartial],
+          [vi.autoDnsLabel, vi.autoDnsHint, autoDns, onToggleAutoDns],
+        ] as const).map(([label, hint, on, set]) => (
+          <div key={label} style={{ display: "flex", alignItems: "center", gap: 12, margin: "8px 0 4px" }}>
+            <div style={{ flex: 1 }}>
+              <div style={{ fontSize: 13, fontWeight: 600 }}>{label}</div>
+              <div style={{ fontSize: 11, color: "var(--text-2)" }}>{hint}</div>
+            </div>
+            <button role="switch" aria-checked={on} aria-label={label} onClick={() => set(!on)}
+              style={{ width: 44, height: 24, borderRadius: 999, border: "1px solid var(--border-strong)", padding: 2,
+                background: on ? "var(--healthy)" : "var(--elevated-pill)", display: "flex", justifyContent: on ? "flex-end" : "flex-start" }}>
+              <span style={{ width: 18, height: 18, borderRadius: "50%", background: "#F1F5F9" }} />
+            </button>
+          </div>
+        ))}
+        <PoolMatchPanel api={api} />
         <div style={{ margin: "10px 0 4px" }}>
           <div style={{ fontSize: 13, fontWeight: 600 }}>{vi.accountsFileLabel}</div>
           <div style={{ fontSize: 11, color: "var(--text-2)" }}>{vi.accountsFileHint}</div>

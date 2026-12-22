@@ -46,6 +46,8 @@ export function AccountList({ label, accounts, geoDb, onProbe, onEdit, onGeoHelp
               fontSize: 11, padding: "3px 12px", borderRadius: 6, background: "var(--card-bg)",
               boxShadow: a.verdict === "mismatch" ? "inset 2px 0 0 var(--warning)" : undefined }}>
             <span style={{ flex: "0 0 92px" }}>{a.id}</span>
+            {a.planState === "sample" && <span className="pill" title={vi.sampleTip}>MẪU</span>}
+            {a.planState === "excluded" && <span className="pill" style={{ color: "var(--warning)" }} title={a.excludeReason ?? ""}>LOẠI</span>}
             <span style={{ flex: "0 0 auto", display: "inline-flex", alignItems: "center", gap: 5 }}>
               <FlagCode code={a.region} />
               {a.verdict === "mismatch" && a.detected && (

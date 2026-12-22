@@ -31,6 +31,9 @@ export interface AccountDetail {
   verdict: "match" | "mismatch" | "unknown";
   source: "db" | "probe";
   asn: string | null;
+  /** `active`, `excluded` (left out of the run) or `sample` (template, not counted). */
+  planState?: "active" | "excluded" | "sample";
+  excludeReason?: string | null;
 }
 
 export type GeoDbStatus = "loaded" | "missing" | "broken";
@@ -46,6 +49,8 @@ export interface FleetSnapshot {
   accountList: AccountDetail[];
   rulesApplied: number;
   rulesTotal: number;
+  /** Accounts left out of the run; shown as a yellow banner while non-zero. */
+  partial?: { excluded: number; sample: number; optIn: boolean };
   badges: {
     /** Enforcement backend: WFP (Windows) or PF (macOS). */
     backend?: string;
@@ -111,6 +116,10 @@ export interface WindowState {
   alwaysOnTop: boolean;
   trayOnMinimize: boolean;
   accountsFile: string | null;
+  /** Opt-in: turning ON runs only the safe accounts. */
+  partialOptIn: boolean;
+  /** Resolve proxy host names through the logged DNS cache. */
+  autoDns: boolean;
 }
 
 export interface EditPayload {
@@ -169,6 +178,9 @@ export interface PoolsView {
   issues: { poolId: string; severity: "block" | "warn"; message: string }[];
 }
 
+export interface MatchLine { account: string; region: string; action: "assign" | "keep" | "skip" | "none" | "confirm"; detail: string }
+export interface MatchPreview { proxies: number; alive: number; lines: MatchLine[]; file: string }
+
 export interface PoolOptions {
   countries: string[];
   /** Subdivisions known offline, by country (a country without an entry is typed by hand). */
@@ -210,6 +222,14 @@ export interface FleetApi {
   setAccountsFile(path: string): Promise<void>;
   /** Full mode: resize the window to hug its content (backend clamps the height). */
   fitHeight(height: number): Promise<void>;
+  setPartialOptIn(on: boolean): Promise<void>;
+  setAutoDns(on: boolean): Promise<void>;
+  /** "Kiểm tra pool": probe the proxy manifest and preview the auto-match (nothing written). */
+  poolMatchPreview(): Promise<MatchPreview>;
+  poolMatchApply(rematch: boolean): Promise<{ changed: string[]; backup: string }>;
+  poolMatchRollback(): Promise<void>;
+  /** Backend toast (e.g. "Đã tắt VPN và dọn WFP" before exit); returns an unsubscribe. */
+  onToast?(cb: (message: string) => void): Promise<() => void>;
   getPools(): Promise<PoolsView>;
   poolOptions(): Promise<PoolOptions>;
   /** Dry-run of adding a pool or syncing a preset: nothing is written. */

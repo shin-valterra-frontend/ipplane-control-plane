@@ -23,6 +23,8 @@ export function App({ api, onClose }: { api: FleetApi; onClose?: () => void }) {
   const editor = useFleet(store, (x) => x.editor);
   const error = useFleet(store, (x) => x.error);
   const notice = useFleet(store, (x) => x.notice);
+  const partialOptIn = useFleet(store, (x) => x.partialOptIn);
+  const autoDns = useFleet(store, (x) => x.autoDns);
   const lastApplied = useFleet(store, (x) => x.lastApplied);
   const [diag, setDiag] = useState<string | null>(null);
   const [help, setHelp] = useState(false);
@@ -40,6 +42,13 @@ export function App({ api, onClose }: { api: FleetApi; onClose?: () => void }) {
     const t = setInterval(() => void store.getState().load(), 5000);
     return () => clearInterval(t);
   }, [store]);
+
+  // Backend toasts, e.g. "Đã tắt VPN và dọn WFP" right before the app exits.
+  useEffect(() => {
+    let off: (() => void) | undefined;
+    void api.onToast?.((m) => store.getState().setNotice(m)).then((u) => { off = u; });
+    return () => off?.();
+  }, [api, store]);
 
   // Full mode hugs its content: the OS window height follows the content (clamped by the backend).
   const winRef = useRef<HTMLDivElement>(null);
@@ -91,10 +100,15 @@ export function App({ api, onClose }: { api: FleetApi; onClose?: () => void }) {
           ) : <div className="label">{vi.loading}</div>}
         </>
       )}
+      {s?.partial && (s.partial.excluded > 0 || s.partial.sample > 0) && !compact && (
+        <div role="note" data-tone="warning" style={{ padding: "6px 10px", fontSize: 11, borderRadius: 8, color: "var(--warning)", background: "rgba(251,191,36,.10)", border: "1px solid var(--warning)" }}>
+          {vi.partialBanner(s.partial.excluded, s.partial.sample)}
+        </div>
+      )}
       {notice && <div role="status" className="mono" style={{ fontSize: 11, color: "var(--healthy)" }}>{notice}</div>}
       {error && <div role="alert" className="mono" style={{ fontSize: 11, color: "var(--danger)" }}>{vi.errorPrefix}: {error}</div>}
       {help && !compact && (
-        <HelpModal api={api} trayOnMinimize={tray} onToggleTray={(on) => void st.setTrayOnMinimize(on)} accountsFile={accountsFile} onSetAccountsFile={(p) => void st.setAccountsFile(p)} onClose={() => setHelp(false)} />
+        <HelpModal api={api} partialOptIn={partialOptIn} onTogglePartial={(on) => void st.setPartialOptIn(on)} autoDns={autoDns} onToggleAutoDns={(on) => void st.setAutoDns(on)} trayOnMinimize={tray} onToggleTray={(on) => void st.setTrayOnMinimize(on)} accountsFile={accountsFile} onSetAccountsFile={(p) => void st.setAccountsFile(p)} onClose={() => setHelp(false)} />
       )}
       {editor && !compact && (
         <EditAccountModal editor={editor} loadPool={loadPool}
@@ -112,7 +126,12 @@ export function App({ api, onClose }: { api: FleetApi; onClose?: () => void }) {
               st.openEditor(acc);
             }
           }}
-          onRetry={() => void st.request(modal.action)} />
+          onRetry={() => void st.request(modal.action)}
+          onPartial={() => {
+            const act = modal.action;
+            st.cancel();
+            void st.setPartialOptIn(true).then(() => st.request(act));
+          }} />
       )}
     </div>
   );

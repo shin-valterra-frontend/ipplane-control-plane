@@ -14,12 +14,12 @@ mod window_state;
 use std::path::PathBuf;
 use std::sync::Mutex;
 
-use tauri::{LogicalSize, Manager, PhysicalPosition, WebviewWindow, WindowEvent};
+use tauri::{Emitter, LogicalSize, Manager, PhysicalPosition, WebviewWindow, WindowEvent};
 use window_state::{ViewMode, WindowSettings};
 
 use ipplane_control_plane::accounts_edit::{self, Applied, EditError, EditRequest};
 use ipplane_control_plane::cli::load_fleet_config_from;
-use ipplane_control_plane::fleet::{proxy_endpoint, FleetPlan};
+use ipplane_control_plane::fleet::{proxy_endpoint, FleetPlan, PlanState};
 use ipplane_control_plane::geo::{
     mismatch_label, normalize, verdict, CachedLookup, CountryLookup, GeoDb, GeoVerdict,
 };
@@ -137,14 +137,31 @@ fn accounts_file() -> Option<PathBuf> {
     ACCOUNTS_FILE.lock().ok().and_then(|g| g.clone())
 }
 
+/// Operator opt-in (saved in window-state.json): run only the safe accounts.
+static PARTIAL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Resolve proxy host names through the logged DNS cache (default on in v0.1.3).
+static AUTO_DNS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+fn partial() -> bool {
+    PARTIAL.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+fn auto_dns() -> bool {
+    AUTO_DNS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 fn plan() -> Result<FleetPlan, String> {
     let cfg = load_fleet_config_from(&root(), accounts_file().as_deref(), &resolve_system)?;
-    FleetPlan::build(&cfg).map_err(|e| e.to_string())
+    let mut p = FleetPlan::build(&cfg).map_err(|e| e.to_string())?;
+    if partial() {
+        p.exclude_unsafe();
+    }
+    Ok(p)
 }
 
 fn plan_groups(p: &FleetPlan) -> Vec<Group> {
     let mut map = std::collections::BTreeMap::<String, Group>::new();
-    for e in &p.entries {
+    for e in p.entries.iter().filter(|e| e.state != PlanState::Sample) {
         let name = e
             .account
             .group
@@ -156,7 +173,7 @@ fn plan_groups(p: &FleetPlan) -> Vec<Group> {
             active: 0,
         });
         g.accounts += 1;
-        if e.issues.is_empty() {
+        if e.state == PlanState::Active && e.issues.is_empty() {
             g.active += 1;
         }
     }
@@ -183,8 +200,21 @@ fn plan_rows(p: &FleetPlan) -> Vec<AccountRow> {
             verdict: "unknown".into(),
             source: "db".into(),
             asn: None,
+            plan_state: plan_state_name(&e.state).into(),
+            exclude_reason: match &e.state {
+                PlanState::Excluded(r) => Some(r.clone()),
+                _ => None,
+            },
         })
         .collect()
+}
+
+fn plan_state_name(s: &PlanState) -> &'static str {
+    match s {
+        PlanState::Active => "active",
+        PlanState::Excluded(_) => "excluded",
+        PlanState::Sample => "sample",
+    }
 }
 
 fn snapshot_json(st: &AppState) -> Result<Value, String> {
@@ -228,13 +258,15 @@ fn snapshot_json(st: &AppState) -> Result<Value, String> {
                         verdict: "unknown".into(),
                         source: "db".into(),
                         asn: None,
+                        plan_state: x["planState"].as_str().unwrap_or("active").to_owned(),
+                        exclude_reason: x["excludeReason"].as_str().map(str::to_owned),
                     })
                     .collect()
             })
             .unwrap_or_default();
         let geo_db = enrich_geo(st, &mut rows);
         let ping = ping_ms(st, &rows);
-        return Ok(to_ui(&Inputs {
+        let mut ui = to_ui(&Inputs {
             geo_db,
             accounts: &rows,
             ping_ms: ping,
@@ -243,12 +275,18 @@ fn snapshot_json(st: &AppState) -> Result<Value, String> {
             paused: v["paused"].as_bool().unwrap_or(false),
             groups: &groups,
             rules_total,
-        }));
+        });
+        ui["partial"] = json!({
+            "excluded": v["excluded"].as_u64().unwrap_or(0),
+            "sample": v["samples"].as_u64().unwrap_or(0),
+            "optIn": partial(),
+        });
+        return Ok(ui);
     }
     let mut rows = plan_rows(&p);
     let geo_db = enrich_geo(st, &mut rows);
     let ping = ping_ms(st, &rows);
-    Ok(to_ui(&Inputs {
+    let mut ui = to_ui(&Inputs {
         geo_db,
         accounts: &rows,
         ping_ms: ping,
@@ -257,7 +295,11 @@ fn snapshot_json(st: &AppState) -> Result<Value, String> {
         paused: false,
         groups: &plan_groups(&p),
         rules_total,
-    }))
+    });
+    let count = |s: &str| rows.iter().filter(|r| r.plan_state == s).count();
+    ui["partial"] =
+        json!({ "excluded": count("excluded"), "sample": count("sample"), "optIn": partial() });
+    Ok(ui)
 }
 
 #[tauri::command]
@@ -298,6 +340,11 @@ fn dry_run(st: tauri::State<AppState>, action: Value) -> Result<Value, String> {
         .into_iter()
         .map(|(a, m)| format!("{}: {m}", a.0))
         .collect();
+    if kind == "toggleFleet" && action["on"].as_bool() == Some(true) && p.active().is_empty() {
+        issues.push(
+            "Không có tài khoản nào đạt để chạy (tất cả là mẫu, bị loại hoặc thiếu IP).".into(),
+        );
+    }
     match kind {
         "setBlock" if action["on"].as_bool() == Some(true) => {
             issues.push("Chặn toàn bộ lưu lượng tài khoản chưa có trong backend (chỉ khóa theo làn).".into());
@@ -320,6 +367,24 @@ fn dry_run(st: tauri::State<AppState>, action: Value) -> Result<Value, String> {
     for (n, w) in source_notes(kind, count, &source).into_iter().enumerate() {
         warnings.insert(n, w);
     }
+    // EXCLUDED / SAMPLE are never silent: the yellow banner lists them in every preview
+    for e in &p.entries {
+        match &e.state {
+            PlanState::Excluded(r) => warnings.push(format!(
+                "EXCLUDED {}: {r} ({})",
+                e.id.0,
+                if e.lane.is_some() {
+                    "đã chặn cứng lane"
+                } else {
+                    "chưa có IP nên không chặn được lưu lượng"
+                }
+            )),
+            PlanState::Sample => {
+                warnings.push(format!("SAMPLE {}: mẫu, bỏ qua và không tính", e.id.0))
+            }
+            PlanState::Active => {}
+        }
+    }
     Ok(json!({
         "ok": issues.is_empty(),
         "lines": lines,
@@ -332,10 +397,18 @@ fn dry_run(st: tauri::State<AppState>, action: Value) -> Result<Value, String> {
 fn start(st: &AppState) -> Result<(), String> {
     let mut g = st.engine.lock().map_err(|e| e.to_string())?;
     if g.is_none() {
+        let mut extra: Vec<&str> = Vec::new();
+        if partial() {
+            extra.push("--partial");
+        }
+        if auto_dns() {
+            extra.push("--resolve-dns");
+        }
         *g = Some(Engine::spawn(
             &tool("ipplane"),
             &root(),
             accounts_file().as_deref(),
+            &extra,
         )?);
     }
     Ok(())
@@ -492,10 +565,19 @@ fn enrich_geo(st: &AppState, rows: &mut [AccountRow]) -> &'static str {
     geo.inner().status()
 }
 
-/// Host names are never resolved behind the operator's back: only an explicit `resolved_ip` in
-/// accounts.yaml counts (same rule as `ipplane` without `--resolve-dns`).
-fn resolve_system(_host: &str, _port: u16) -> Option<std::net::IpAddr> {
-    None
+/// Host names are resolved only when the operator left "Tự tra DNS" on (default): through the
+/// logged, TTL-pinned cache in `cache/dns.json`. With it off, only an explicit `resolved_ip`
+/// in accounts.yaml counts.
+fn resolve_system(host: &str, port: u16) -> Option<std::net::IpAddr> {
+    if !auto_dns() {
+        return None;
+    }
+    ipplane_control_plane::pool_ops::DnsCache::new(&root(), 600).resolve(
+        host,
+        port,
+        ipplane_control_plane::pool_ops::now_ms(),
+        &ipplane_control_plane::pool_ops::system_lookup,
+    )
 }
 
 fn now_ms() -> u64 {
@@ -772,7 +854,7 @@ fn ensure_tray(app: &tauri::AppHandle, on: bool) -> Result<(), Box<dyn std::erro
         .menu(&menu)
         .on_menu_event(|app, ev| match ev.id().as_ref() {
             "open" => show_window(app),
-            "quit" => app.exit(0),
+            "quit" => graceful_exit(app),
             _ => {}
         })
         .on_tray_icon_event(|tray, ev| {
@@ -985,6 +1067,122 @@ fn fit_height(
         .map_err(|e| e.to_string())
 }
 
+/// Opt in or out of partial runs (saved).
+#[tauri::command]
+fn set_partial_opt_in(
+    app: tauri::AppHandle,
+    st: tauri::State<AppState>,
+    on: bool,
+) -> Result<(), String> {
+    PARTIAL.store(on, std::sync::atomic::Ordering::Relaxed);
+    st.win.lock().map_err(|e| e.to_string())?.partial_opt_in = on;
+    persist(&app, &st);
+    Ok(())
+}
+
+/// Turn the logged DNS resolution on or off (saved).
+#[tauri::command]
+fn set_auto_dns(app: tauri::AppHandle, st: tauri::State<AppState>, on: bool) -> Result<(), String> {
+    AUTO_DNS.store(on, std::sync::atomic::Ordering::Relaxed);
+    st.win.lock().map_err(|e| e.to_string())?.auto_dns = on;
+    persist(&app, &st);
+    Ok(())
+}
+
+/// Preflight: what turning ON would do (same JSON as `ipplane preflight --json`).
+#[tauri::command]
+fn preflight() -> Result<Value, String> {
+    ipplane_control_plane::pool_ops::preflight_json(
+        &root(),
+        accounts_file().as_deref(),
+        &resolve_system,
+        partial(),
+    )
+}
+
+fn match_lines_json(lines: &[ipplane_control_plane::pool_ops::MatchLine]) -> Vec<Value> {
+    use ipplane_domain::proxy_pool::MatchAction;
+    lines
+        .iter()
+        .map(|l| {
+            let (action, detail) = match &l.row.action {
+                MatchAction::Assign { .. } => ("assign", l.proxy.clone().unwrap_or_default()),
+                MatchAction::KeepSticky => ("keep", "proxy đã ghim còn sống".to_owned()),
+                MatchAction::Skip(w) => ("skip", w.clone()),
+                MatchAction::NoProxy => ("none", format!("không có proxy {} còn sống và chưa dùng", l.row.region)),
+                MatchAction::NeedsConfirm { .. } => ("confirm", format!("proxy cũ đã chết, đề xuất {}", l.proxy.clone().unwrap_or_default())),
+            };
+            json!({ "account": l.row.account, "region": l.row.region, "action": action, "detail": detail })
+        })
+        .collect()
+}
+
+fn accounts_path() -> PathBuf {
+    accounts_file().unwrap_or_else(|| root().join("docs/accounts.yaml"))
+}
+
+/// "Kiểm tra pool": probe the manifest now, then preview the auto-match (nothing is written).
+#[tauri::command]
+fn pool_match_preview() -> Result<Value, String> {
+    use ipplane_control_plane::pool_ops as ops;
+    let entries = ops::load_manifest(&root())?;
+    let res = ops::probe_all(&entries, 8, std::time::Duration::from_secs(3));
+    ops::save_health(&root(), &res)?;
+    let alive = ops::load_health(&root());
+    let (_, _, lines) = ops::plan(&root(), &accounts_path(), &alive)?;
+    Ok(json!({
+        "proxies": entries.len(),
+        "alive": alive.len(),
+        "lines": match_lines_json(&lines),
+        "file": accounts_path().display().to_string(),
+    }))
+}
+
+/// Write the match (backup `.bak`, audit, sticky); `rematch` also replaces dead sticky proxies.
+#[tauri::command]
+fn pool_match_apply(rematch: bool) -> Result<Value, String> {
+    use ipplane_control_plane::pool_ops as ops;
+    let alive = ops::load_health(&root());
+    let (_, proxies, lines) = ops::plan(&root(), &accounts_path(), &alive)?;
+    let r = ops::apply(&root(), &accounts_path(), &lines, &proxies, rematch)?;
+    Ok(json!({ "changed": r.changed, "backup": r.backup.display().to_string() }))
+}
+
+/// Restore the latest `.bak` of the accounts file.
+#[tauri::command]
+fn pool_match_rollback() -> Result<(), String> {
+    ipplane_control_plane::pool_ops::rollback_bak(&accounts_path())
+}
+
+/// Turn the fleet off, remove every IppLane WFP/pf rule, tell the window, then exit. Used by
+/// the × button, the tray "Thoát" item and any quit while the fleet is ON.
+fn graceful_exit(app: &tauri::AppHandle) {
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let was_on = app
+            .try_state::<AppState>()
+            .is_some_and(|st| st.engine.lock().map(|g| g.is_some()).unwrap_or(false));
+        if was_on {
+            if let Some(st) = app.try_state::<AppState>() {
+                let _ = stop(&st);
+            }
+            let _ = std::process::Command::new(tool("ipplane-diag"))
+                .args([
+                    if cfg!(target_os = "macos") {
+                        "--pf-cleanup"
+                    } else {
+                        "--wfp-cleanup"
+                    },
+                    "--force",
+                ])
+                .status();
+            let _ = app.emit("ipplane-toast", "Đã tắt VPN và dọn WFP");
+            std::thread::sleep(std::time::Duration::from_millis(1400));
+        }
+        app.exit(0);
+    });
+}
+
 /// Choose the accounts file (empty = back to `docs/accounts.yaml`). It must exist and parse.
 #[tauri::command]
 fn set_accounts_file(
@@ -1009,12 +1207,45 @@ fn set_accounts_file(
     Ok(())
 }
 
+/// Background TCP health of the proxy manifest: every 15 s while starting up (first minute),
+/// then every 60 s; after failures the wait doubles up to 5 minutes. At most 8 connects at once.
+fn start_health_thread() {
+    std::thread::spawn(|| {
+        use ipplane_control_plane::pool_ops as ops;
+        let started = std::time::Instant::now();
+        let mut fails = 0u32;
+        loop {
+            let entries = ops::load_manifest(&root()).unwrap_or_default();
+            let mut any_up = entries.is_empty();
+            if !entries.is_empty() {
+                let res = ops::probe_all(&entries, 8, std::time::Duration::from_secs(3));
+                any_up = res.values().any(Option::is_some);
+                let _ = ops::save_health(&root(), &res);
+            }
+            fails = if any_up { 0 } else { (fails + 1).min(5) };
+            let base = if started.elapsed() < std::time::Duration::from_secs(60) {
+                15
+            } else {
+                60
+            };
+            let wait = (base * 2u64.pow(fails)).min(300);
+            std::thread::sleep(std::time::Duration::from_secs(wait));
+        }
+    });
+}
+
 fn setup_window(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let handle = app.handle().clone();
     let settings = window_state::load(&settings_file(&handle));
     if let Some(st) = app.try_state::<AppState>() {
         *st.win.lock().map_err(|e| e.to_string())? = settings.clone();
     }
+    PARTIAL.store(
+        settings.partial_opt_in,
+        std::sync::atomic::Ordering::Relaxed,
+    );
+    AUTO_DNS.store(settings.auto_dns, std::sync::atomic::Ordering::Relaxed);
+    start_health_thread();
     if let Some(f) = &settings.accounts_file {
         if let Ok(mut g) = ACCOUNTS_FILE.lock() {
             *g = Some(PathBuf::from(f));
@@ -1065,7 +1296,14 @@ fn on_window_event(window: &tauri::Window, event: &WindowEvent) {
             }
             persist(app, &st);
         }
-        WindowEvent::CloseRequested { .. } => persist(app, &st),
+        WindowEvent::CloseRequested { api, .. } => {
+            persist(app, &st);
+            // fleet ON: never just vanish. Auto OFF + cleanup + toast first, then exit.
+            if st.engine.lock().map(|g| g.is_some()).unwrap_or(false) {
+                api.prevent_close();
+                graceful_exit(app);
+            }
+        }
         _ => {}
     }
 }
@@ -1100,6 +1338,12 @@ fn main() {
             close_window,
             set_tray_on_minimize,
             set_accounts_file,
+            set_partial_opt_in,
+            set_auto_dns,
+            preflight,
+            pool_match_preview,
+            pool_match_apply,
+            pool_match_rollback,
             fit_height,
             get_pools,
             pool_options,

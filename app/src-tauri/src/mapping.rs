@@ -26,6 +26,9 @@ pub struct AccountRow {
     /// `db` or `probe`.
     pub source: String,
     pub asn: Option<String>,
+    /// `active`, `excluded` (left out of the run) or `sample` (template, not counted).
+    pub plan_state: String,
+    pub exclude_reason: Option<String>,
 }
 
 pub struct Inputs<'a> {
@@ -97,6 +100,7 @@ pub fn to_ui(i: &Inputs) -> Value {
             "id": a.id, "group": a.group, "region": a.region, "endpoint": a.endpoint,
             "ip": a.ip, "state": a.state, "blocked": a.blocked, "locked": a.locked,
             "detected": a.detected, "verdict": a.verdict, "source": a.source, "asn": a.asn,
+            "planState": a.plan_state, "excludeReason": a.exclude_reason,
         })).collect::<Vec<_>>(),
         "rulesApplied": if i.running { i.rules_total } else { 0 },
         "rulesTotal": i.rules_total,
@@ -250,6 +254,8 @@ mod tests {
             verdict: "mismatch".into(),
             source: "db".into(),
             asn: None,
+            plan_state: "active".into(),
+            exclude_reason: None,
         }];
         let v = to_ui(&Inputs {
             geo_db: "missing",

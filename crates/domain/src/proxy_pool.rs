@@ -277,7 +277,7 @@ pub fn plan_match(
     let ips_in_use: HashSet<IpAddr> = accounts
         .iter()
         .filter(|a| !a.sample)
-        .filter_map(|a| crate::proxy_pool::account_ip(a))
+        .filter_map(account_ip)
         .collect();
     let mut rows = Vec::new();
     for a in accounts {

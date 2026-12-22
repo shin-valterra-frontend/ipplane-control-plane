@@ -28,6 +28,8 @@ export interface FleetState {
   viewMode: ViewMode;
   alwaysOnTop: boolean;
   trayOnMinimize: boolean;
+  partialOptIn: boolean;
+  autoDns: boolean;
   accountsFile: string | null;
   /** One-line confirmation after a one-click action (e.g. turning the fleet on). */
   notice: string | null;
@@ -42,6 +44,9 @@ export interface FleetState {
   setAlwaysOnTop(on: boolean): Promise<void>;
   setTrayOnMinimize(on: boolean): Promise<void>;
   setAccountsFile(path: string): Promise<void>;
+  setPartialOptIn(on: boolean): Promise<void>;
+  setAutoDns(on: boolean): Promise<void>;
+  setNotice(message: string | null): void;
   minimize(): Promise<void>;
   probe(id: string): Promise<void>;
   openEditor(account: AccountDetail): void;
@@ -62,6 +67,8 @@ export function createFleetStore(api: FleetApi) {
     viewMode: "full",
     alwaysOnTop: false,
     trayOnMinimize: false,
+    partialOptIn: false,
+    autoDns: true,
     accountsFile: null,
     notice: null,
     editor: null,
@@ -77,7 +84,7 @@ export function createFleetStore(api: FleetApi) {
     async loadWindowState() {
       try {
         const w = await api.getWindowState();
-        set({ viewMode: w.viewMode, alwaysOnTop: w.alwaysOnTop, trayOnMinimize: w.trayOnMinimize, accountsFile: w.accountsFile ?? null });
+        set({ viewMode: w.viewMode, alwaysOnTop: w.alwaysOnTop, trayOnMinimize: w.trayOnMinimize, partialOptIn: w.partialOptIn ?? false, autoDns: w.autoDns ?? true, accountsFile: w.accountsFile ?? null });
       } catch (e) {
         set({ error: msg(e) });
       }
@@ -151,6 +158,30 @@ export function createFleetStore(api: FleetApi) {
       } catch (e) {
         set({ error: msg(e) });
       }
+    },
+
+    async setPartialOptIn(on) {
+      try {
+        await api.setPartialOptIn(on);
+        set({ partialOptIn: on });
+        await get().load();
+      } catch (e) {
+        set({ error: msg(e) });
+      }
+    },
+
+    async setAutoDns(on) {
+      try {
+        await api.setAutoDns(on);
+        set({ autoDns: on });
+        await get().load();
+      } catch (e) {
+        set({ error: msg(e) });
+      }
+    },
+
+    setNotice(message) {
+      set({ notice: message });
     },
 
     async setAccountsFile(path) {

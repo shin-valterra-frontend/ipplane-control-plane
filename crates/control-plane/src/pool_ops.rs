@@ -225,6 +225,9 @@ fn has_ip(a: &Account) -> bool {
     account_ip(a).is_some()
 }
 
+/// Accounts, manifest and the per-account decisions.
+pub type MatchPlan = (Vec<Account>, Vec<ProxyEntry>, Vec<MatchLine>);
+
 /// Compute the match for the accounts file; nothing is written.
 ///
 /// # Errors
@@ -233,7 +236,7 @@ pub fn plan(
     root: &Path,
     accounts_file: &Path,
     alive: &HashMap<String, u32>,
-) -> Result<(Vec<Account>, Vec<ProxyEntry>, Vec<MatchLine>), String> {
+) -> Result<MatchPlan, String> {
     let accounts =
         load_accounts(accounts_file).map_err(|e| format!("{}: {e}", accounts_file.display()))?;
     let proxies = load_manifest(root)?;
@@ -432,24 +435,23 @@ impl DnsCache {
         let mut m = self.load();
         if let Some(e) = m.get(&key) {
             if now_ms.saturating_sub(e.ts_ms) < e.ttl_secs * 1000 {
-                eprintln!("INFO dns cache {key} -> {} (còn hạn, pin)", e.ip);
+                // an empty ip is a remembered failure: do not hammer DNS for a name that fails
                 return e.ip.parse().ok();
             }
         }
         let ip = lookup(host, port);
         eprintln!("INFO dns resolve {key} -> {ip:?} (tra DNS, ghi cache)");
-        if let Some(ip) = ip {
-            m.insert(
-                key,
-                DnsEntry {
-                    ip: ip.to_string(),
-                    ts_ms: now_ms,
-                    ttl_secs: self.ttl_secs,
-                },
-            );
-            if let Ok(t) = serde_json::to_string_pretty(&m) {
-                let _ = write_text(&self.file, &t);
-            }
+        m.insert(
+            key,
+            DnsEntry {
+                ip: ip.map_or_else(String::new, |i| i.to_string()),
+                ts_ms: now_ms,
+                // a failure is remembered for a minute, a success for the TTL (pinned)
+                ttl_secs: if ip.is_some() { self.ttl_secs } else { 60 },
+            },
+        );
+        if let Ok(t) = serde_json::to_string_pretty(&m) {
+            let _ = write_text(&self.file, &t);
         }
         ip
     }
@@ -691,6 +693,17 @@ mod tests {
         let _ = c.resolve("h.example", 1080, 70_000, &look);
         assert_eq!(calls.get(), 2, "TTL over: looked up again");
         assert_eq!(c.resolve("none.example", 1, 1, &|_, _| None), None);
+        // the failure is remembered briefly, so a polling GUI does not hammer DNS
+        let n = std::cell::Cell::new(0);
+        let fail = |_: &str, _: u16| {
+            n.set(n.get() + 1);
+            None
+        };
+        assert_eq!(c.resolve("bad.example", 1, 1_000, &fail), None);
+        assert_eq!(c.resolve("bad.example", 1, 20_000, &fail), None);
+        assert_eq!(n.get(), 1);
+        assert_eq!(c.resolve("bad.example", 1, 70_000, &fail), None);
+        assert_eq!(n.get(), 2, "retried after the minute");
     }
 
     #[test]

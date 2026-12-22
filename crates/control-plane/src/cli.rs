@@ -331,6 +331,9 @@ fn assemble(
     let mut resolved: HashMap<AccountId, IpAddr> = HashMap::new();
     let mut cache: HashMap<(String, u16), Option<IpAddr>> = HashMap::new();
     for acc in &accounts {
+        if acc.sample {
+            continue; // templates are never resolved: no DNS, no log noise
+        }
         if let Err(KillError::Unresolved(_)) = lane_of(acc, None) {
             // an explicit `resolved_ip` from the operator wins and needs no DNS lookup
             if let Some(ip) = acc

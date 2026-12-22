@@ -64,6 +64,60 @@ describe("App", () => {
     expect(screen.queryByRole("dialog", { name: /XEM TRƯỚC|Xem trước/i })).toBeNull();
   });
 
+  it("the preview is short: one summary, errors grouped by cause, technical text and warnings folded", async () => {
+    const api = new MockApi();
+    api.forceIssues = ["acc_a: proxy host `a.example` là tên miền và chưa có IP", "acc_b: proxy host `b.example` là tên miền và chưa có IP"];
+    render(<App api={api} onClose={() => {}} />);
+    await screen.findByText("Facebook");
+    fireEvent.click(screen.getAllByRole("switch")[0]!);
+    await screen.findByText("Đã tắt đội tài khoản.");
+    fireEvent.click(screen.getAllByRole("switch")[0]!);
+    const dlg = await screen.findByRole("dialog", { name: /XEM TRƯỚC|Xem trước/i });
+    expect(within(dlg).getAllByText(/Proxy là tên miền, chưa có IP/)).toHaveLength(1);
+    expect(dlg.textContent).toMatch(/Chưa thể bật: 2 tài khoản/);
+    const folds = dlg.querySelectorAll("details");
+    expect(folds.length).toBeGreaterThanOrEqual(1);
+    expect([...folds].every((d) => !d.open)).toBe(true);
+    expect(dlg.querySelectorAll("pre").length).toBe(0);
+    fireEvent.click(within(dlg).getByRole("button", { name: /Bật một phần \(loại 2 TK lỗi\)/ }));
+    await vi_waitFor(() => expect(api.windowCalls).toContain("setPartialOptIn:true"));
+  });
+
+  it("a yellow banner lists excluded and sample accounts, and a backend toast is shown", async () => {
+    const api = new MockApi();
+    render(<App api={api} onClose={() => {}} />);
+    await screen.findByText("Facebook");
+    expect(screen.queryByRole("note", { name: "" })).toBeNull();
+    api.toastCb?.("Đã tắt VPN và dọn WFP");
+    expect(await screen.findByText("Đã tắt VPN và dọn WFP")).toBeTruthy();
+  });
+
+  it("pool match: check shows the preview, apply writes it, rollback restores", async () => {
+    const api = new MockApi();
+    render(<App api={api} onClose={() => {}} />);
+    await screen.findByText("Facebook");
+    fireEvent.click(screen.getByRole("button", { name: "Hướng dẫn sử dụng" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Kiểm tra pool & xem trước" }));
+    expect(await screen.findByText(/\+ acc_us_02 \(US\) http:\/\/203\.0\.113\.10:80/)).toBeTruthy();
+    expect(screen.getByText(/! acc_ca_02/)).toBeTruthy();
+    expect(screen.getByText(/- acc_uk_01 \(UK\) khóa vùng/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Áp dụng ghép" }));
+    await vi_waitFor(() => expect(api.matchCalls).toContain("apply:false"));
+    fireEvent.click(screen.getByRole("button", { name: "Khôi phục bản trước (.bak)" }));
+    await vi_waitFor(() => expect(api.matchCalls).toContain("rollback"));
+  });
+
+  it("the partial and auto-DNS switches in settings are saved", async () => {
+    const api = new MockApi();
+    render(<App api={api} onClose={() => {}} />);
+    await screen.findByText("Facebook");
+    fireEvent.click(screen.getByRole("button", { name: "Hướng dẫn sử dụng" }));
+    const dlg = await screen.findByRole("dialog", { name: /Hướng dẫn/ });
+    fireEvent.click(within(dlg).getByRole("switch", { name: "Cho phép bật một phần" }));
+    fireEvent.click(within(dlg).getByRole("switch", { name: "Tự tra DNS khi bật" }));
+    await vi_waitFor(() => expect(api.windowCalls).toEqual(expect.arrayContaining(["setPartialOptIn:true", "setAutoDns:false"])));
+  });
+
   it("title bar shows one TAILSCALE v6 pill with the prefix in its tooltip, and the WFP block states it", async () => {
     await open();
     const pill = screen.getByRole("button", { name: /TAILSCALE v6/ });
@@ -237,7 +291,7 @@ describe("App", () => {
 
   it("restores the remembered mode at start", async () => {
     const api = new MockApi();
-    api.window = { x: 1, y: 2, viewMode: "compact_14", alwaysOnTop: false, trayOnMinimize: false, accountsFile: null };
+    api.window = { x: 1, y: 2, viewMode: "compact_14", alwaysOnTop: false, trayOnMinimize: false, accountsFile: null, partialOptIn: false, autoDns: true };
     render(<App api={api} onClose={() => {}} />);
     await screen.findByRole("region", { name: "Thẻ thu gọn" });
   });
@@ -278,7 +332,7 @@ describe("App", () => {
 
   it("the remembered tray option is shown on start", async () => {
     const api = new MockApi();
-    api.window = { x: null, y: null, viewMode: "full", alwaysOnTop: false, trayOnMinimize: true, accountsFile: null };
+    api.window = { x: null, y: null, viewMode: "full", alwaysOnTop: false, trayOnMinimize: true, accountsFile: null, partialOptIn: false, autoDns: true };
     render(<App api={api} onClose={() => {}} />);
     await screen.findByText("Facebook");
     fireEvent.click(screen.getByRole("button", { name: "Hướng dẫn sử dụng" }));

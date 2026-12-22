@@ -1,6 +1,6 @@
 # Build the release and package it: ipplane-<version>-windows-x64.zip (+ SHA256SUMS).
-# Usage: powershell -File scripts/package.ps1 [-Version 0.1.2] [-Out dist] [-WithGui] [-Installer]
-param([string]$Version = "0.1.2", [string]$Out = "dist", [switch]$WithGui, [switch]$Installer)
+# Usage: powershell -File scripts/package.ps1 [-Version 0.1.3] [-Out dist] [-WithGui] [-Installer]
+param([string]$Version = "0.1.3", [string]$Out = "dist", [switch]$WithGui, [switch]$Installer)
 $ErrorActionPreference = "Stop"
 Set-Location (Split-Path -Parent $PSScriptRoot)
 

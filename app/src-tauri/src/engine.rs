@@ -14,7 +14,12 @@ pub struct Engine {
 
 impl Engine {
     /// Start `ipplane run` and wait for its banner. Needs an elevated process for WFP.
-    pub fn spawn(exe: &Path, root: &Path, accounts_file: Option<&Path>) -> Result<Self, String> {
+    pub fn spawn(
+        exe: &Path,
+        root: &Path,
+        accounts_file: Option<&Path>,
+        extra: &[&str],
+    ) -> Result<Self, String> {
         let mut cmd = Command::new(exe);
         cmd.arg("run")
             .arg("--root")
@@ -22,6 +27,7 @@ impl Engine {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        cmd.args(extra);
         if let Some(f) = accounts_file {
             cmd.arg("--accounts-file").arg(f);
         }
@@ -119,7 +125,7 @@ mod tests {
             "accounts:\n  - {id: ig_1, region: Us, locked_region: false, asn: 1, proxy_url: \"socks5://203.0.113.1:1080\", group: ig}\n  - {id: fb_1, region: Us, locked_region: false, asn: 1, proxy_url: \"socks5://203.0.113.2:1080\", group: fb}\n  - {id: acc_uk_01, region: Uk, locked_region: true, asn: 5089, proxy_url: \"socks5://203.0.113.3:1080\"}\n",
         )
         .unwrap();
-        let mut e = Engine::spawn(&bin.join("ipplane.exe"), &dir, None).expect("spawn");
+        let mut e = Engine::spawn(&bin.join("ipplane.exe"), &dir, None, &[]).expect("spawn");
         let snap: serde_json::Value = serde_json::from_str(&e.call("snapshot").unwrap()).unwrap();
         assert_eq!(snap["total"], 3);
         assert_eq!(snap["armed"], true);

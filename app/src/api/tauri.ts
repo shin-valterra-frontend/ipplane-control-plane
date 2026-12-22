@@ -1,7 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import type {
   DryRunResult, EditPayload, EditPreview, FleetApi, FleetSnapshot, PendingAction, PoolEntry,
-  PoolOptions, PoolPreview, PoolRequest, PoolsView, ProbeOutcome, ViewMode, WindowState,
+  MatchPreview, PoolOptions, PoolPreview, PoolRequest, PoolsView, ProbeOutcome, ViewMode, WindowState,
 } from "./types";
 
 /** Thin bridge to the Rust commands in src-tauri. */
@@ -20,6 +20,15 @@ export class TauriApi implements FleetApi {
   poolPreview(req: PoolRequest) { return invoke<PoolPreview>("pool_preview", { req }); }
   poolApply(req: PoolRequest) { return invoke<{ backup: string }>("pool_apply", { req }); }
   getPools() { return invoke<PoolsView>("get_pools"); }
+  setPartialOptIn(on: boolean) { return invoke<void>("set_partial_opt_in", { on }); }
+  setAutoDns(on: boolean) { return invoke<void>("set_auto_dns", { on }); }
+  poolMatchPreview() { return invoke<MatchPreview>("pool_match_preview"); }
+  poolMatchApply(rematch: boolean) { return invoke<{ changed: string[]; backup: string }>("pool_match_apply", { rematch }); }
+  poolMatchRollback() { return invoke<void>("pool_match_rollback"); }
+  async onToast(cb: (message: string) => void) {
+    const { listen } = await import("@tauri-apps/api/event");
+    return listen<string>("ipplane-toast", (e) => cb(e.payload));
+  }
   fitHeight(height: number) { return invoke<void>("fit_height", { height }); }
   minimizeWindow() { return invoke<void>("minimize_window"); }
   closeWindow() { return invoke<void>("close_window"); }

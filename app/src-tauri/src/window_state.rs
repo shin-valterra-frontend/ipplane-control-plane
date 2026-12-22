@@ -47,6 +47,11 @@ pub struct WindowSettings {
     pub tray_on_minimize: bool,
     /// Accounts file chosen by the operator instead of `docs/accounts.yaml` under the root.
     pub accounts_file: Option<String>,
+    /// Opt-in: turning ON runs only the safe accounts; the others are EXCLUDED (and hard-blocked
+    /// when their lane is known) instead of stopping the whole fleet.
+    pub partial_opt_in: bool,
+    /// Resolve proxy host names through the logged DNS cache when turning ON (default on).
+    pub auto_dns: bool,
 }
 
 impl Default for WindowSettings {
@@ -56,8 +61,10 @@ impl Default for WindowSettings {
             y: None,
             view_mode: ViewMode::Full,
             always_on_top: false,
-            tray_on_minimize: false,
+            tray_on_minimize: true,
             accounts_file: None,
+            partial_opt_in: false,
+            auto_dns: true,
         }
     }
 }
@@ -191,6 +198,8 @@ mod tests {
             always_on_top: true,
             tray_on_minimize: true,
             accounts_file: Some("D:\\x\\a.yaml".into()),
+            partial_opt_in: true,
+            auto_dns: false,
         };
         save(&f, &s).unwrap();
         assert_eq!(load(&f), s);

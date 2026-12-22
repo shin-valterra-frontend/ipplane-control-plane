@@ -88,3 +88,12 @@ accounts:
 - **Preview/dry-run** gặp host là tên miền mà thiếu `resolved_ip` sẽ ghi rõ `<id tài khoản>: proxy host … là tên miền và chưa có IP: thêm resolved_ip …`; không gọi DNS.
 - **Liên kết pool:** thêm `pool: <pool_id>` vào tài khoản. `ipplane validate`/`pool validate` kiểm: pool phải tồn tại (CHẶN), IP của tài khoản phải nằm trong CIDR của pool (CHẶN; thiếu IP cũng CHẶN khi pool có CIDR), region khác country của pool (CẢNH BÁO). UK dùng `Uk` ở tài khoản và `GB` ở pool.
 - **Đồng bộ preset cho 100 TK:** preset chỉ áp cho tài khoản **đang có**, không tự tạo thêm. File nguồn <100 TK thì preview cảnh báo và nêu cách sửa. Để diễn tập: `ipplane accounts sample --count 100 --out D:\lab\100.yaml` (IP TEST-NET, không ghi đè file có sẵn) rồi trỏ `--accounts-file` hoặc `?` ▸ File tài khoản tới file đó.
+
+## v0.1.3: bật ON là chạy
+
+- **Gạt ON/OFF một chạm.** Không có lỗi thì bật ngay, hiện dòng xanh. Có lỗi thì hiện bảng ngắn: tóm tắt, lỗi gom theo nguyên nhân, nút **Sửa nhanh**, **Thử lại**, và **Bật một phần** (chỉ cần bấm một lần, được nhớ lại). Phần "chi tiết kỹ thuật" và cảnh báo được gập sẵn.
+- **Ba trạng thái tài khoản:** ACTIVE (chạy), EXCLUDED (bị loại khỏi lượt chạy; nếu đã biết IP thì bị **chặn cứng** bằng rule lane BLOCK, nếu chưa có IP thì không chặn được và ghi rõ), SAMPLE (mẫu `sample: true`: bỏ qua, không tính, không báo lỗi). Banner vàng luôn hiện khi còn EXCLUDED hoặc SAMPLE. Mặc định vẫn fail-closed; "Cho phép bật một phần" nằm ở `?` ▸ Cài đặt.
+- **Ghép proxy tự động:** `ipplane pool import --file us.txt --region US [--allow-private] [--check]` (dạng `ip:port`, `ip:port:user:pass`, `scheme://user:pass@ip:port`, IPv6 `[::1]:80`; có thể có cột vùng `UK 1.2.3.4:80`); `ipplane pool match --dry-run | --apply [--rematch] [--check] | --rollback`. Chỉ ghép proxy **sống** cùng vùng, không dùng chung, ưu tiên độ trễ thấp, giữ proxy đã ghim, **không đụng tài khoản khóa vùng (F4)**; proxy ghim đã chết chỉ đổi khi có `--rematch`. Trong GUI: `?` ▸ "Kiểm tra pool & xem trước". Dữ liệu: `pool/manifest.yaml`, `state/health.json`, `state/matches.json`, `logs/match-audit.jsonl`, backup `docs/accounts.yaml.<ts>.bak` + `.bak`.
+- **DNS:** mặc định tự tra khi bật (có log, cache `cache/dns.json` 10 phút, ghim IP); tên miền trả nhiều IP vẫn bị chặn. Tắt ở Cài đặt.
+- **Thoát an toàn:** đóng app khi đang ON sẽ tự tắt, dọn WFP, hiện "Đã tắt VPN và dọn WFP" rồi mới thoát. Nút `-` thu xuống khay hệ thống mặc định.
+- **Kiểm tra trước:** `ipplane preflight [--json] [--partial]` (exit 0 sạch, 3 chạy được nhưng có loại/cảnh báo, 2 chưa thể bật).

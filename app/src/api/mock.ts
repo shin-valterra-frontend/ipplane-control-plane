@@ -1,5 +1,5 @@
 import type {
-  AccountDetail, DotState, EditPayload, EditPreview, PoolEntry, PoolOptions, PoolPreview, PoolRequest, PoolsView, ProbeOutcome, ViewMode, WindowState, DryRunResult, FleetApi, FleetSnapshot, PendingAction, RuleDiffLine,
+  AccountDetail, DotState, EditPayload, EditPreview, MatchPreview, PoolEntry, PoolOptions, PoolPreview, PoolRequest, PoolsView, ProbeOutcome, ViewMode, WindowState, DryRunResult, FleetApi, FleetSnapshot, PendingAction, RuleDiffLine,
 } from "./types";
 
 const REGIONS = ["US", "UK", "CA", "SG", "KR", "JP"];
@@ -86,7 +86,7 @@ export class MockApi implements FleetApi {
   forceIssues: string[] = [];
   failNext: string | null = null;
   windowCalls: string[] = [];
-  window: WindowState = { x: null, y: null, viewMode: "full", alwaysOnTop: false, trayOnMinimize: false, accountsFile: null };
+  window: WindowState = { x: null, y: null, viewMode: "full", alwaysOnTop: false, trayOnMinimize: false, accountsFile: null, partialOptIn: false, autoDns: true };
   edits: EditPayload[] = [];
   undone = 0;
   /** Test hook: make every edit preview report these blocking reasons. */
@@ -155,6 +155,25 @@ export class MockApi implements FleetApi {
       ],
     };
   }
+  async setPartialOptIn(on: boolean): Promise<void> { this.windowCalls.push(`setPartialOptIn:${on}`); this.window.partialOptIn = on; this.partialOn = on; }
+  partialOn = false;
+  toastCb: ((m: string) => void) | null = null;
+  async onToast(cb: (m: string) => void): Promise<() => void> { this.toastCb = cb; return () => { this.toastCb = null; }; }
+  async setAutoDns(on: boolean): Promise<void> { this.windowCalls.push(`setAutoDns:${on}`); this.window.autoDns = on; }
+  matchCalls: string[] = [];
+  async poolMatchPreview(): Promise<MatchPreview> {
+    this.matchCalls.push("preview");
+    return { proxies: 3, alive: 2, file: "C:\\ProgramData\\IppLane\\docs\\accounts.yaml", lines: [
+      { account: "acc_us_02", region: "US", action: "assign", detail: "http://203.0.113.10:80" },
+      { account: "acc_ca_02", region: "CA", action: "none", detail: "không có proxy CA còn sống và chưa dùng" },
+      { account: "acc_uk_01", region: "UK", action: "skip", detail: "khóa vùng (F4): không bao giờ tự đổi" },
+    ] };
+  }
+  async poolMatchApply(rematch: boolean): Promise<{ changed: string[]; backup: string }> {
+    this.matchCalls.push(`apply:${rematch}`);
+    return { changed: ["acc_us_02"], backup: "accounts.yaml.1.bak" };
+  }
+  async poolMatchRollback(): Promise<void> { this.matchCalls.push("rollback"); }
   async fitHeight(h: number): Promise<void> { this.windowCalls.push(`fitHeight:${h}`); }
   async setAccountsFile(path: string): Promise<void> { this.windowCalls.push(`setAccountsFile:${path}`); this.window.accountsFile = path.trim() || null; }
   async setTrayOnMinimize(on: boolean): Promise<void> { this.windowCalls.push(`setTrayOnMinimize:${on}`); this.window.trayOnMinimize = on; }
