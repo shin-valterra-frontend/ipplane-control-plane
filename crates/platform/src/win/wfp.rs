@@ -503,7 +503,7 @@ mod sys {
             }
         }
 
-        fn install_in_txn(&self, specs: &[WfpFilterSpec]) -> Result<Vec<u64>, WfpError> {
+        fn add_sublayer(&self) -> Result<(), WfpError> {
             let mut sl_name = wide("IppLane bypass");
             let sublayer = FWPM_SUBLAYER0 {
                 subLayerKey: sublayer_key(),
@@ -521,7 +521,66 @@ mod sys {
                     "install while another session owns the IppLane sublayer",
                 ));
             }
-            check("FwpmSubLayerAdd0", code)?;
+            check("FwpmSubLayerAdd0", code)
+        }
+
+        fn install_in_txn(&self, specs: &[WfpFilterSpec]) -> Result<Vec<u64>, WfpError> {
+            self.add_sublayer()?;
+            specs.iter().map(|s| self.add_filter(s)).collect()
+        }
+
+        /// Atomically replace this session's whole IppLane filter set with `specs`: the old filters
+        /// are deleted and the new ones added in one transaction, so a bypass PERMIT is never
+        /// absent while a lane is being blocked or released. The first call creates the sublayer;
+        /// it is refused on a static session, for a rail violation, or when another session owns
+        /// the sublayer.
+        ///
+        /// # Errors
+        /// [`WfpError`] (refused) as above, otherwise any WFP failure; the transaction is aborted
+        /// and the previous filter set stays in force.
+        pub fn replace(&self, specs: &[WfpFilterSpec]) -> Result<Vec<u64>, WfpError> {
+            if !self.dynamic {
+                return Err(refused("replace on a static session"));
+            }
+            validate_rails(specs).map_err(|e| refused(e.op()))?;
+            let owner = self.installed.load(Ordering::SeqCst);
+            // SAFETY: valid engine handle owned by `self`.
+            check("FwpmTransactionBegin0", unsafe {
+                FwpmTransactionBegin0(self.handle, 0)
+            })?;
+            match self.replace_in_txn(specs, owner) {
+                Ok(ids) => {
+                    // SAFETY: valid engine handle with an open transaction.
+                    check("FwpmTransactionCommit0", unsafe {
+                        FwpmTransactionCommit0(self.handle)
+                    })?;
+                    self.installed.store(true, Ordering::SeqCst);
+                    Ok(ids)
+                }
+                Err(e) => {
+                    // SAFETY: valid engine handle with an open transaction; the original error wins.
+                    let _ = unsafe { FwpmTransactionAbort0(self.handle) };
+                    Err(e)
+                }
+            }
+        }
+
+        fn replace_in_txn(
+            &self,
+            specs: &[WfpFilterSpec],
+            owner: bool,
+        ) -> Result<Vec<u64>, WfpError> {
+            if owner {
+                for (id, _) in self.list_ipplane_filters()? {
+                    // SAFETY: valid engine handle; `id` came from enumeration in this transaction.
+                    let code = unsafe { FwpmFilterDeleteById0(self.handle, id) };
+                    if code != FWP_E_NOT_FOUND {
+                        check("FwpmFilterDeleteById0", code)?;
+                    }
+                }
+            } else {
+                self.add_sublayer()?;
+            }
             specs.iter().map(|s| self.add_filter(s)).collect()
         }
 
@@ -734,6 +793,7 @@ mod sys {
                     check("FwpmTransactionCommit0", unsafe {
                         FwpmTransactionCommit0(self.handle)
                     })?;
+                    self.installed.store(false, Ordering::SeqCst);
                     Ok(n)
                 }
                 Err(e) => {
@@ -825,6 +885,16 @@ mod sys {
                 stop,
                 watchdog: Some(watchdog),
             })
+        }
+
+        /// Atomically swap the installed filter set (rails enforced) and restart the countdown.
+        ///
+        /// # Errors
+        /// [`WfpError`] from [`WfpEngine::replace`]; the previous set stays in force.
+        pub fn update(&self, specs: &[WfpFilterSpec]) -> Result<(), WfpError> {
+            self.engine.lock().replace(specs)?;
+            self.deadman.lock().arm(self.clock.now_unix_ms());
+            Ok(())
         }
 
         /// Renew the lease.

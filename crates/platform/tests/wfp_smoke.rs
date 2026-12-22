@@ -277,4 +277,80 @@ mod smoke {
             "the block must be gone after dead-man expiry"
         );
     }
+
+    /// `replace` swaps the whole filter set atomically: block on, block off, block on again,
+    /// without ever dropping the bypass in between.
+    #[test]
+    fn replace_swaps_blocks_atomically() {
+        use ipplane_platform::win::wfp::{PortSide, WfpAction, WfpFilterSpec, WfpLayer, WfpMatch};
+        use std::net::{TcpListener, TcpStream};
+        use std::time::Duration;
+
+        if !enabled() {
+            return;
+        }
+        let _g = SERIAL
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let can_connect = || TcpStream::connect_timeout(&addr, Duration::from_secs(2)).is_ok();
+        let block = WfpFilterSpec {
+            name: "ipplane-acct-kill-replace".into(),
+            layer: WfpLayer::AuthConnectV4,
+            matcher: WfpMatch::ProtoPort {
+                proto: 6,
+                port: addr.port(),
+                side: PortSide::Remote,
+            },
+            weight: 4,
+            action: WfpAction::Block,
+        };
+        let bypass_only = filter_specs(&bypass());
+        let mut with_block = bypass_only.clone();
+        with_block.push(block);
+
+        let engine = WfpEngine::open_dynamic().unwrap();
+        engine.replace(&bypass_only).unwrap();
+        assert!(can_connect());
+        engine.replace(&with_block).unwrap();
+        assert!(!can_connect(), "replace must install the block");
+        assert_eq!(
+            engine.list_ipplane_filters().unwrap().len(),
+            with_block.len()
+        );
+        engine.replace(&bypass_only).unwrap();
+        assert!(can_connect(), "replace must remove the old block");
+        assert_eq!(
+            engine.list_ipplane_filters().unwrap().len(),
+            bypass_only.len(),
+            "no duplicates"
+        );
+        engine.replace(&with_block).unwrap();
+        assert!(!can_connect());
+        drop(engine);
+        assert!(
+            can_connect(),
+            "closing the dynamic session removes everything"
+        );
+    }
+
+    #[test]
+    fn replace_is_refused_on_static_sessions_and_foreign_sublayers() {
+        if !enabled() {
+            return;
+        }
+        let _g = SERIAL
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let specs = filter_specs(&bypass());
+        assert!(WfpEngine::open_static().unwrap().replace(&specs).is_err());
+        let owner = WfpEngine::open_dynamic().unwrap();
+        owner.replace(&specs).unwrap();
+        let other = WfpEngine::open_dynamic().unwrap();
+        assert!(
+            other.replace(&specs).is_err(),
+            "another session owns the sublayer"
+        );
+    }
 }

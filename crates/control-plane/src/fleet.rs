@@ -934,3 +934,117 @@ mod tests {
         assert_eq!(plan.entries[0].asn, Asn(5089));
     }
 }
+
+#[cfg(windows)]
+pub use windows_backend::WfpFleetBackend;
+
+/// The real Windows backend: one dynamic WFP session guarded by a dead-man watchdog. Every lane
+/// kill or release swaps the whole rule set atomically, with the bypass PERMITs always present.
+#[cfg(windows)]
+mod windows_backend {
+    use std::sync::Arc;
+
+    use ipplane_domain::accounts_loader::AccountId;
+    use ipplane_domain::clock::Clock;
+    use ipplane_domain::killswitch::{KillPlan, LaneBlock};
+    use ipplane_domain::quarantine::BypassSet;
+    use ipplane_platform::win::wfp::{filter_specs, kill_specs, WfpEngine, WfpKill};
+
+    use super::FleetBackend;
+
+    /// [`FleetBackend`] over WFP.
+    pub struct WfpFleetBackend {
+        clock: Arc<dyn Clock>,
+        ttl_ms: u64,
+        kill: Option<WfpKill>,
+        bypass: Option<BypassSet>,
+        blocks: Vec<LaneBlock>,
+    }
+
+    impl WfpFleetBackend {
+        /// Prepare a backend; nothing is installed until the fleet starts. `ttl_ms` is the
+        /// dead-man lease: without [`heartbeat`](Self::heartbeat) calls every filter is removed
+        /// after that long.
+        ///
+        /// # Errors
+        /// A message if `ttl_ms` is zero.
+        pub fn new(clock: Arc<dyn Clock>, ttl_ms: u64) -> Result<Self, String> {
+            if ttl_ms == 0 {
+                return Err("dead-man TTL must be greater than zero".into());
+            }
+            Ok(Self {
+                clock,
+                ttl_ms,
+                kill: None,
+                bypass: None,
+                blocks: Vec::new(),
+            })
+        }
+
+        /// Renew the dead-man lease; call at least every `ttl_ms / 3`.
+        pub fn heartbeat(&self) {
+            if let Some(k) = &self.kill {
+                k.heartbeat();
+            }
+        }
+
+        /// Whether the rules are still in force (false after dead-man expiry or removal).
+        #[must_use]
+        pub fn is_armed(&self) -> bool {
+            self.kill.as_ref().is_some_and(WfpKill::is_armed)
+        }
+
+        fn push(&self) -> Result<(), String> {
+            let (Some(kill), Some(bypass)) = (&self.kill, &self.bypass) else {
+                return Err("bypass is not installed".into());
+            };
+            let plan = KillPlan {
+                blocks: self.blocks.clone(),
+                ttl_ms: self.ttl_ms,
+            };
+            let specs = if self.blocks.is_empty() {
+                filter_specs(bypass)
+            } else {
+                kill_specs(bypass, &plan)
+            };
+            kill.update(&specs).map_err(|e| e.to_string())
+        }
+    }
+
+    impl FleetBackend for WfpFleetBackend {
+        fn install_bypass(&mut self, bypass: &BypassSet) -> Result<(), String> {
+            let engine = WfpEngine::open_dynamic().map_err(|e| e.to_string())?;
+            let kill = WfpKill::arm(
+                engine,
+                &filter_specs(bypass),
+                self.ttl_ms,
+                self.clock.clone(),
+            )
+            .map_err(|e| e.to_string())?;
+            self.kill = Some(kill);
+            self.bypass = Some(bypass.clone());
+            Ok(())
+        }
+
+        fn kill_lane(&mut self, block: &LaneBlock) -> Result<(), String> {
+            self.blocks.retain(|b| b.account != block.account);
+            self.blocks.push(block.clone());
+            self.push()
+                .inspect_err(|_| self.blocks.retain(|b| b.account != block.account))
+        }
+
+        fn release_lane(&mut self, account: &AccountId) -> Result<(), String> {
+            let before = self.blocks.clone();
+            self.blocks.retain(|b| &b.account != account);
+            self.push().inspect_err(|_| self.blocks = before)
+        }
+
+        fn remove_all(&mut self) -> Result<(), String> {
+            self.blocks.clear();
+            match &self.kill {
+                Some(k) => k.disarm().map(|_| ()).map_err(|e| e.to_string()),
+                None => Ok(()),
+            }
+        }
+    }
+}
