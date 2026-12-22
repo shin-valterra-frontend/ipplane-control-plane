@@ -129,7 +129,7 @@ fn run(o: &Opts, plan: FleetPlan) -> i32 {
 
     use ipplane_control_plane::cli::run_loop;
     use ipplane_control_plane::fleet::{Fleet, WfpFleetBackend};
-    use ipplane_domain::clock::SystemClock;
+    use ipplane_domain::clock::MonotonicClock;
     use ipplane_domain::journal::Journal;
 
     let journal = match &o.journal {
@@ -142,7 +142,7 @@ fn run(o: &Opts, plan: FleetPlan) -> i32 {
         },
         None => None,
     };
-    let clock = Arc::new(SystemClock);
+    let clock = Arc::new(MonotonicClock::new());
     let backend = match WfpFleetBackend::new(clock.clone(), o.ttl_ms) {
         Ok(b) => b,
         Err(e) => {

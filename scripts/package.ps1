@@ -30,9 +30,12 @@ accounts:
 if ($LASTEXITCODE -ne 0) { throw "packaged ipplane.exe failed its self-test (exit $LASTEXITCODE)" }
 Remove-Item -Recurse -Force $tmp
 
-Get-ChildItem $dir -Recurse -File | Get-FileHash -Algorithm SHA256 |
-  ForEach-Object { "{0}  {1}" -f $_.Hash.ToLower(), $_.Path.Substring($dir.Length + 1) } |
-  Set-Content (Join-Path $dir "SHA256SUMS.txt")
+$root = (Resolve-Path $dir).Path
+$files = @(Get-ChildItem $root -Recurse -File | Where-Object { $_.Name -ne "SHA256SUMS.txt" })
+$lines = @($files | Get-FileHash -Algorithm SHA256 |
+  ForEach-Object { "{0}  {1}" -f $_.Hash.ToLower(), $_.Path.Substring($root.Length + 1).Replace("\", "/") })
+# LF endings so `sha256sum -c` accepts the file
+[IO.File]::WriteAllText((Join-Path $root "SHA256SUMS.txt"), (($lines -join "`n") + "`n"))
 $zip = Join-Path $Out "$name.zip"
 if (Test-Path $zip) { Remove-Item -Force $zip }
 Compress-Archive -Path $dir -DestinationPath $zip

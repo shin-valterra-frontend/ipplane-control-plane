@@ -60,6 +60,8 @@ pub enum FleetError {
     Journal(String),
     #[error("unknown account `{}`", .0 .0)]
     UnknownAccount(AccountId),
+    #[error("duplicate account id `{}`", .0 .0)]
+    DuplicateAccount(AccountId),
 }
 
 /// The operating-system side of the fleet (WFP on Windows; a fake in tests).
@@ -69,6 +71,17 @@ pub trait FleetBackend {
     /// # Errors
     /// A message describing why the bypass could not be installed.
     fn install_bypass(&mut self, bypass: &BypassSet) -> Result<(), String>;
+    /// Whether the installed rules are still in force (false after a dead-man expiry).
+    fn armed(&self) -> bool {
+        true
+    }
+    /// Re-push the current rule set (re-arms the dead-man).
+    ///
+    /// # Errors
+    /// A message describing why the rules could not be re-installed.
+    fn resync(&mut self) -> Result<(), String> {
+        Ok(())
+    }
     /// Block one account's lane, leaving the bypass and all other lanes intact.
     ///
     /// # Errors
@@ -116,6 +129,12 @@ impl FleetPlan {
     /// [`FleetError`] when the presets/policy are invalid or an account resolves to a forbidden profile.
     pub fn build(cfg: &FleetConfig) -> Result<Self, FleetError> {
         cfg.presets.validate()?;
+        let mut seen = std::collections::HashSet::new();
+        for a in &cfg.accounts {
+            if !seen.insert(a.id.0.as_str()) {
+                return Err(FleetError::DuplicateAccount(a.id.clone()));
+            }
+        }
         cfg.policy
             .validate()
             .map_err(|e| FleetError::Policy(e.to_string()))?;
@@ -237,6 +256,8 @@ struct AccState {
     session: SessionState,
     blocked: bool,
     probation: Option<Probation>,
+    /// Probation passed but the lane release failed: keep retrying, never go Active while blocked.
+    release_pending: bool,
 }
 
 /// The running fleet: per-account isolation, blast pause, probation recovery, rollback.
@@ -278,6 +299,7 @@ impl<B: FleetBackend> Fleet<B> {
                         session: SessionState::Active,
                         blocked: false,
                         probation: None,
+                        release_pending: false,
                     },
                 )
             })
@@ -374,17 +396,52 @@ impl<B: FleetBackend> Fleet<B> {
         if st.session == SessionState::Active {
             return Ok(ProbationEvent::None);
         }
+        if st.release_pending {
+            self.try_activate(who)?;
+            return Ok(ProbationEvent::None);
+        }
         let cfg = ProbationConfig::from_profile(&profile, PROBATION_CLEAN_CHECKS, PROBATION_MIN_MS);
         let prob = st.probation.get_or_insert_with(|| Probation::new(cfg, now));
         let event = prob.record(result, now);
         if event == ProbationEvent::Passed {
             st.probation = None;
-            st.session = SessionState::Active;
+            st.release_pending = true;
             self.log.push(format!("{}: probation passed", who.0));
-            self.release_lane(who)?;
-            self.update_pause();
+            self.try_activate(who)?;
         }
         Ok(event)
+    }
+
+    /// Detect a dead-man expiry (every lane silently open) and re-push the current rules.
+    /// Returns whether a repair was attempted.
+    ///
+    /// # Errors
+    /// Never today; reserved for journal failures.
+    pub fn reconcile(&mut self) -> Result<bool, FleetError> {
+        if self.backend.armed() {
+            return Ok(false);
+        }
+        self.log
+            .push("dead-man expired: rules were removed, re-pushing now".into());
+        if let Err(e) = self.backend.resync() {
+            self.log.push(format!("resync failed: {e}"));
+        }
+        Ok(true)
+    }
+
+    /// Release the lane first; only a released (or never blocked) account becomes Active.
+    fn try_activate(&mut self, who: &AccountId) -> Result<(), FleetError> {
+        self.release_lane(who)?;
+        let blocked = self.state.get(who).is_some_and(|s| s.blocked);
+        if blocked {
+            return Ok(());
+        }
+        if let Some(st) = self.state.get_mut(who) {
+            st.release_pending = false;
+            st.session = SessionState::Active;
+        }
+        self.update_pause();
+        Ok(())
     }
 
     fn kill_lane_if_configured(&mut self, who: &AccountId) -> Result<(), FleetError> {
@@ -567,6 +624,8 @@ mod tests {
     struct Fake {
         events: Arc<Mutex<Vec<String>>>,
         fail_kill: Arc<Mutex<Vec<String>>>,
+        fail_release: Arc<Mutex<Vec<String>>>,
+        expired: Arc<Mutex<bool>>,
     }
 
     impl Fake {
@@ -594,6 +653,9 @@ mod tests {
             Ok(())
         }
         fn release_lane(&mut self, account: &AccountId) -> Result<(), String> {
+            if self.fail_release.lock().unwrap().contains(&account.0) {
+                return Err("release boom".into());
+            }
             self.events
                 .lock()
                 .unwrap()
@@ -602,6 +664,14 @@ mod tests {
         }
         fn remove_all(&mut self) -> Result<(), String> {
             self.events.lock().unwrap().push("remove_all".into());
+            Ok(())
+        }
+        fn armed(&self) -> bool {
+            !*self.expired.lock().unwrap()
+        }
+        fn resync(&mut self) -> Result<(), String> {
+            *self.expired.lock().unwrap() = false;
+            self.events.lock().unwrap().push("resync".into());
             Ok(())
         }
     }
@@ -880,6 +950,58 @@ mod tests {
     }
 
     #[test]
+    fn failed_release_keeps_the_account_out_of_active_and_is_retried() {
+        let (mut fleet, fake, clock) = running();
+        fake.fail_release.lock().unwrap().push("acc_us_01".into());
+        fleet.on_signal(&id("acc_us_01"), &netfail()).unwrap();
+        for _ in 0..40 {
+            clock.advance(30_000);
+            fleet
+                .on_check(&id("acc_us_01"), CheckResult::Clean)
+                .unwrap();
+        }
+        let r = fleet.status();
+        assert!(row(&r, "acc_us_01").lane_blocked, "lane still blocked");
+        assert_ne!(
+            row(&r, "acc_us_01").state,
+            SessionState::Active,
+            "never Active behind a blocked lane"
+        );
+        // backend recovers: the next check retries the release
+        fake.fail_release.lock().unwrap().clear();
+        clock.advance(30_000);
+        fleet
+            .on_check(&id("acc_us_01"), CheckResult::Clean)
+            .unwrap();
+        let r = fleet.status();
+        assert_eq!(row(&r, "acc_us_01").state, SessionState::Active);
+        assert!(!row(&r, "acc_us_01").lane_blocked);
+    }
+
+    #[test]
+    fn dead_man_expiry_is_noticed_and_the_rules_are_re_pushed() {
+        let (mut fleet, fake, _c) = running();
+        fleet.on_signal(&id("acc_us_01"), &netfail()).unwrap();
+        assert!(!fleet.reconcile().unwrap(), "healthy: nothing to do");
+        *fake.expired.lock().unwrap() = true;
+        assert!(fleet.reconcile().unwrap(), "expiry detected and repaired");
+        assert!(fake.events().contains(&"resync".to_string()));
+        assert!(fleet.log().iter().any(|l| l.contains("dead-man")));
+        assert!(!fleet.reconcile().unwrap());
+    }
+
+    #[test]
+    fn duplicate_account_ids_are_fatal() {
+        let mut cfg = config(ACCOUNTS);
+        let dup = cfg.accounts[1].clone();
+        cfg.accounts.push(dup);
+        assert!(matches!(
+            FleetPlan::build(&cfg),
+            Err(FleetError::DuplicateAccount(_))
+        ));
+    }
+
+    #[test]
     fn dirty_check_during_probation_resets_the_ramp() {
         let (mut fleet, _f, clock) = running();
         fleet.on_signal(&id("acc_us_01"), &netfail()).unwrap();
@@ -1030,6 +1152,14 @@ mod windows_backend {
             self.kill = Some(kill);
             self.bypass = Some(bypass.clone());
             Ok(())
+        }
+
+        fn armed(&self) -> bool {
+            self.is_armed()
+        }
+
+        fn resync(&mut self) -> Result<(), String> {
+            self.push()
         }
 
         fn kill_lane(&mut self, block: &LaneBlock) -> Result<(), String> {

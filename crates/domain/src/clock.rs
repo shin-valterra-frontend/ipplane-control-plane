@@ -21,6 +21,37 @@ impl Clock for SystemClock {
     }
 }
 
+/// Clock anchored to the wall time at creation and advanced by a monotonic timer, so a
+/// backwards or forwards system-time change cannot stretch or collapse a lease.
+pub struct MonotonicClock {
+    base_ms: u64,
+    start: std::time::Instant,
+}
+
+impl MonotonicClock {
+    /// Anchor to the current wall time.
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            base_ms: SystemClock.now_unix_ms(),
+            start: std::time::Instant::now(),
+        }
+    }
+}
+
+impl Default for MonotonicClock {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Clock for MonotonicClock {
+    fn now_unix_ms(&self) -> u64 {
+        self.base_ms
+            .saturating_add(u64::try_from(self.start.elapsed().as_millis()).unwrap_or(u64::MAX))
+    }
+}
+
 /// Test clock; clones share the same time.
 #[derive(Clone, Default)]
 pub struct ManualClock(pub Arc<AtomicU64>);
@@ -54,6 +85,20 @@ mod tests {
     #[test]
     fn system_clock_after_2020() {
         assert!(SystemClock.now_unix_ms() > 1_577_836_800_000);
+    }
+
+    #[test]
+    fn monotonic_clock_tracks_wall_time_at_start_and_never_goes_back() {
+        let c = MonotonicClock::new();
+        let wall = SystemClock.now_unix_ms();
+        let a = c.now_unix_ms();
+        assert!(a.abs_diff(wall) < 5_000, "starts near wall time");
+        let mut prev = a;
+        for _ in 0..1_000 {
+            let n = c.now_unix_ms();
+            assert!(n >= prev);
+            prev = n;
+        }
     }
 
     #[test]
