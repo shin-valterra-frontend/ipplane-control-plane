@@ -20,5 +20,6 @@ Wave 1 = thư viện + trait contracts, chưa phải VPN chạy được.
     bash scripts/verify.sh
     cargo test --workspace
 
-Cấu hình: `policy.toml`, `docs/accounts.yaml`, `docs/decision-registry.yaml`.
+App: `ipplane validate|plan|run|cleanup` — xem `docs/RUNBOOK.md`; đóng gói: `scripts/package.ps1`.
+Cấu hình: `policy.toml`, `presets.toml`, `docs/accounts.yaml`.
 Báo cáo: `docs/wave1-report.md`.

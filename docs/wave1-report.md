@@ -158,3 +158,13 @@ Thêm `crates/control-plane/src/policy_loader.rs` (file `.rs` bổ sung thứ ha
 - `platform/src/win/wfp.rs`: `WfpAction::Block`, `WfpMatch::LaneV4/V6`, `kill_specs` (PERMIT bypass trước, BLOCK sau), `validate_rails` **được enforce trong `install`** (BLOCK phải sau mọi PERMIT, có PERMIT địa chỉ cùng lớp, trọng số thấp hơn mọi PERMIT), `WfpKill` (watchdog thread gỡ filter khi hết heartbeat TTL, thử lại tới khi gỡ được; `Drop` đóng session).
 - Smoke test thật (CI Windows): BLOCK bị rails từ chối khi thiếu PERMIT; dead-man tự gỡ block khi ngừng heartbeat.
 - `docs/wfp-safety.md` mục 5 đã xác minh với Microsoft Learn (permit mặc định *soft*; `CLEAR_ACTION_RIGHT` ⇒ *hard*); ghi lại chỗ tài liệu tự mâu thuẫn.
+
+## Phụ lục — Bước 3: #9 #12 #15, fleet, app, đóng gói
+
+- **#9** `domain/src/profile.rs` + `presets.toml`: profile theo id/glob/region/default, từ chối mơ hồ, F4 (account locked không được profile prewarm).
+- **#12** `domain/src/prewarm.rs`: lập lịch warm trước giờ hoạt động; bỏ qua locked (F4), ASN bị cô lập, brake < 0.5, vượt trần đồng thời.
+- **#15** `domain/src/probation.rs`: ramp 25→50→100%, throttle restart stage, dirty reset về đầu.
+- **Fleet** `control-plane/src/fleet.rs`: plan/dry-run + validate (lane trùng / trong bypass / trùng cổng media / hostname chưa resolve → UNPROTECTED, không làm hỏng account khác), cô lập từng account, F2/F4, blast pause toàn pool, probation, rollback ngược thứ tự, journal WAL.
+- **WFP**: `WfpEngine::replace` đổi nguyên tử toàn bộ rule trong một transaction (bypass không bao giờ vắng mặt), `WfpFleetBackend`.
+- **App** `ipplane` (`validate | plan | run | cleanup`) + `docs/RUNBOOK.md` + `scripts/package.ps1` (zip + SHA256SUMS + self-test) + job CI `package-windows` upload artifact.
+- Giới hạn còn lại: tín hiệu sức khoẻ do operator/script đưa vào (chưa có probe tự động), chưa có UI đồ hoạ / Windows Service, kill theo egress IP:cổng (chưa theo ứng dụng).

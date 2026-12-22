@@ -1,0 +1,39 @@
+# Build the release and package it: ipplane-<version>-windows-x64.zip (+ SHA256SUMS).
+# Usage: powershell -File scripts/package.ps1 [-Version 0.1.0] [-Out dist]
+param([string]$Version = "0.1.0", [string]$Out = "dist")
+$ErrorActionPreference = "Stop"
+Set-Location (Split-Path -Parent $PSScriptRoot)
+
+cargo build --release -p ipplane-control-plane --bins
+if ($LASTEXITCODE -ne 0) { throw "release build failed" }
+
+$name = "ipplane-$Version-windows-x64"
+$dir = Join-Path $Out $name
+if (Test-Path $dir) { Remove-Item -Recurse -Force $dir }
+New-Item -ItemType Directory -Force (Join-Path $dir "docs") | Out-Null
+Copy-Item target/release/ipplane.exe, target/release/ipplane-diag.exe $dir
+Copy-Item policy.toml, presets.toml $dir
+Copy-Item docs/accounts.yaml (Join-Path $dir "docs/accounts.yaml")
+Copy-Item docs/RUNBOOK.md, docs/wfp-safety.md (Join-Path $dir "docs")
+Set-Content (Join-Path $dir "VERSION") $Version
+
+# Self-test the packaged binary on a clean config (IP-literal proxies, nothing touches the network).
+$tmp = Join-Path ([System.IO.Path]::GetTempPath()) ("ipplane-selftest-" + [guid]::NewGuid())
+New-Item -ItemType Directory -Force (Join-Path $tmp "docs") | Out-Null
+Copy-Item (Join-Path $dir "policy.toml"), (Join-Path $dir "presets.toml") $tmp
+@"
+accounts:
+  - {id: t_us_01, region: Us, locked_region: false, asn: 1, proxy_url: "socks5://203.0.113.1:1080"}
+  - {id: acc_uk_01, region: Uk, locked_region: true, asn: 5089, proxy_url: "socks5://203.0.113.2:1080"}
+"@ | Set-Content (Join-Path $tmp "docs/accounts.yaml")
+& (Join-Path $dir "ipplane.exe") validate --root $tmp
+if ($LASTEXITCODE -ne 0) { throw "packaged ipplane.exe failed its self-test (exit $LASTEXITCODE)" }
+Remove-Item -Recurse -Force $tmp
+
+Get-ChildItem $dir -Recurse -File | Get-FileHash -Algorithm SHA256 |
+  ForEach-Object { "{0}  {1}" -f $_.Hash.ToLower(), $_.Path.Substring($dir.Length + 1) } |
+  Set-Content (Join-Path $dir "SHA256SUMS.txt")
+$zip = Join-Path $Out "$name.zip"
+if (Test-Path $zip) { Remove-Item -Force $zip }
+Compress-Archive -Path $dir -DestinationPath $zip
+Write-Host "packaged: $zip"

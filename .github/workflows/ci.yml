@@ -30,6 +30,20 @@ jobs:
         shell: bash
         env:
           IPPLANE_WFP_SMOKE: "1"
+  package-windows:
+    needs: verify-windows
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: "1.100.1"
+      - uses: Swatinem/rust-cache@v2
+      - run: powershell -NoProfile -File scripts/package.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ipplane-windows-x64
+          path: dist/*.zip
   dag-linux:
     runs-on: ubuntu-latest
     steps:

@@ -3,3 +3,4 @@
 .env
 *.wal.tmp
 /.superpowers/
+/dist
