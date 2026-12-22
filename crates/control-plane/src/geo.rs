@@ -70,6 +70,87 @@ impl CountryLookup for MmdbDb {
     }
 }
 
+/// File name of the optional city-level database next to `policy.toml`.
+pub const CITY_DB_FILE: &str = "GeoLite2-City.mmdb";
+
+/// Where an IP sits on the geo hierarchy, as the city database sees it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CityInfo {
+    pub country: String,
+    /// Full ISO 3166-2 code, e.g. `US-CA`.
+    pub subdivision: Option<String>,
+    pub city: Option<String>,
+}
+
+impl MmdbDb {
+    /// Country, subdivision and city of `ip` (None when the database has no record).
+    #[must_use]
+    pub fn city(&self, ip: IpAddr) -> Option<CityInfo> {
+        let r = self.reader.lookup(ip).ok()?;
+        let country = r
+            .decode_path::<String>(&path!["country", "iso_code"])
+            .ok()
+            .flatten()?
+            .to_ascii_uppercase();
+        let subdivision = r
+            .decode_path::<String>(&path!["subdivisions", 0, "iso_code"])
+            .ok()
+            .flatten()
+            .map(|s| format!("{country}-{}", s.to_ascii_uppercase()));
+        let city = r
+            .decode_path::<String>(&path!["city", "names", "en"])
+            .ok()
+            .flatten();
+        Some(CityInfo {
+            country,
+            subdivision,
+            city,
+        })
+    }
+}
+
+/// The optional `GeoLite2-City.mmdb`.
+pub enum CityDb {
+    Loaded(MmdbDb),
+    Missing,
+    Broken(String),
+}
+
+impl CityDb {
+    #[must_use]
+    pub fn load_from_root(root: &Path) -> Self {
+        let file = root.join(CITY_DB_FILE);
+        if !file.exists() {
+            return Self::Missing;
+        }
+        match MmdbDb::open(&file) {
+            Ok(db) => Self::Loaded(db),
+            Err(e) => Self::Broken(e.to_string()),
+        }
+    }
+
+    #[must_use]
+    pub fn lookup(&self, ip: IpAddr) -> Option<CityInfo> {
+        match self {
+            Self::Loaded(db) => db.city(ip),
+            _ => None,
+        }
+    }
+}
+
+/// Banner text for the databases: `missing`, `loaded (Country)`, `loaded (Country+City)` or
+/// `broken`. A missing city database is fine; a missing country database wins.
+#[must_use]
+pub fn db_banner(country: &GeoDb, city: &CityDb) -> &'static str {
+    match (country, city) {
+        (GeoDb::Broken(_), _) | (_, CityDb::Broken(_)) => "broken",
+        (GeoDb::Loaded(_), CityDb::Loaded(_)) => "loaded (Country+City)",
+        (GeoDb::Loaded(_), _) => "loaded (Country)",
+        (GeoDb::Missing, CityDb::Loaded(_)) => "loaded (City)",
+        (GeoDb::Missing, _) => "missing",
+    }
+}
+
 /// The database the app uses: present, or reported missing (the app keeps working either way).
 pub enum GeoDb {
     Loaded(MmdbDb),
@@ -278,20 +359,60 @@ pub(crate) mod testdb {
         Data(usize),
     }
 
-    /// `(a.b.c.d, prefix, "CA")` networks to a complete `.mmdb` image.
+    /// `(a.b.c.d, prefix, "CA")` networks to a complete country `.mmdb` image.
     pub fn build(nets: &[([u8; 4], u8, &str)]) -> Vec<u8> {
+        let mut recs = Vec::new();
+        for (_, _, iso) in nets {
+            let mut r = Vec::new();
+            map_header(1, &mut r);
+            string("country", &mut r);
+            map_header(1, &mut r);
+            string("iso_code", &mut r);
+            string(iso, &mut r);
+            recs.push(r);
+        }
+        let n: Vec<([u8; 4], u8)> = nets.iter().map(|(ip, p, _)| (*ip, *p)).collect();
+        image(&n, &recs, "GeoLite2-Country")
+    }
+
+    /// `(net, prefix, country, subdivision suffix, city)` records to a city `.mmdb` image
+    /// shaped like GeoLite2-City (`subdivisions[0].iso_code`, `city.names.en`).
+    pub fn build_city(nets: &[([u8; 4], u8, &str, &str, &str)]) -> Vec<u8> {
+        let mut recs = Vec::new();
+        for (_, _, iso, sub, city) in nets {
+            let mut r = Vec::new();
+            map_header(3, &mut r);
+            string("city", &mut r);
+            map_header(1, &mut r);
+            string("names", &mut r);
+            map_header(1, &mut r);
+            string("en", &mut r);
+            string(city, &mut r);
+            string("country", &mut r);
+            map_header(1, &mut r);
+            string("iso_code", &mut r);
+            string(iso, &mut r);
+            string("subdivisions", &mut r);
+            r.push(1); // array of 1 (extended type 11)
+            r.push(11 - 7);
+            map_header(1, &mut r);
+            string("iso_code", &mut r);
+            string(sub, &mut r);
+            recs.push(r);
+        }
+        let n: Vec<([u8; 4], u8)> = nets.iter().map(|(ip, p, ..)| (*ip, *p)).collect();
+        image(&n, &recs, "GeoLite2-City")
+    }
+
+    fn image(nets: &[([u8; 4], u8)], recs: &[Vec<u8>], db_type: &str) -> Vec<u8> {
         let mut data = Vec::new();
         let mut offsets = Vec::new();
-        for (_, _, iso) in nets {
+        for r in recs {
             offsets.push(data.len());
-            map_header(1, &mut data);
-            string("country", &mut data);
-            map_header(1, &mut data);
-            string("iso_code", &mut data);
-            string(iso, &mut data);
+            data.extend_from_slice(r);
         }
         let mut nodes: Vec<[Rec; 2]> = vec![[Rec::Empty, Rec::Empty]];
-        for (i, (ip, prefix, _)) in nets.iter().enumerate() {
+        for (i, (ip, prefix)) in nets.iter().enumerate() {
             let bits = u32::from_be_bytes(*ip);
             let mut cur = 0;
             for b in 0..*prefix {
@@ -338,7 +459,7 @@ pub(crate) mod testdb {
         string("ip_version", &mut out);
         uint(5, 4, &mut out);
         string("database_type", &mut out);
-        string("GeoLite2-Country", &mut out);
+        string(db_type, &mut out);
         string("languages", &mut out);
         out.push(1); // array of 1 (extended type 11)
         out.push(11 - 7);

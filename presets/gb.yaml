@@ -1,0 +1,23 @@
+# Preset mẫu GB: chỉ là dữ liệu mẫu, KHÔNG tự áp dụng. Dùng `ipplane pool sync --preset presets/gb.yaml` (xem trước, gộp vào geo_pools, có backup).
+# Điền proxies và (nếu muốn) cidrs/asn rồi chạy `ipplane pool validate`.
+geo_pools:
+  - pool_id: gb-eng-london
+    country: GB
+    subdivision: GB-ENG
+    city: London
+    proxies: []
+  - pool_id: gb-sct-edinburgh
+    country: GB
+    subdivision: GB-SCT
+    city: Edinburgh
+    proxies: []
+  - pool_id: gb-wls-cardiff
+    country: GB
+    subdivision: GB-WLS
+    city: Cardiff
+    proxies: []
+  - pool_id: gb-nir-belfast
+    country: GB
+    subdivision: GB-NIR
+    city: Belfast
+    proxies: []

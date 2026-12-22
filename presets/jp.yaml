@@ -1,0 +1,18 @@
+# Preset mẫu JP: chỉ là dữ liệu mẫu, KHÔNG tự áp dụng. Dùng `ipplane pool sync --preset presets/jp.yaml` (xem trước, gộp vào geo_pools, có backup).
+# Điền proxies và (nếu muốn) cidrs/asn rồi chạy `ipplane pool validate`.
+geo_pools:
+  - pool_id: jp-13-tokyo
+    country: JP
+    subdivision: JP-13
+    city: Tokyo
+    proxies: []
+  - pool_id: jp-27-osaka
+    country: JP
+    subdivision: JP-27
+    city: Osaka
+    proxies: []
+  - pool_id: jp-23-nagoya
+    country: JP
+    subdivision: JP-23
+    city: Nagoya
+    proxies: []

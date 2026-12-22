@@ -1,0 +1,7 @@
+# Preset mẫu SG: chỉ là dữ liệu mẫu, KHÔNG tự áp dụng. Dùng `ipplane pool sync --preset presets/sg.yaml` (xem trước, gộp vào geo_pools, có backup).
+# Điền proxies và (nếu muốn) cidrs/asn rồi chạy `ipplane pool validate`.
+geo_pools:
+  - pool_id: sg-sg-singapore
+    country: SG
+    city: Singapore
+    proxies: []

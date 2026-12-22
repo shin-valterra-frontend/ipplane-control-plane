@@ -1,0 +1,23 @@
+# Preset mẫu CA: chỉ là dữ liệu mẫu, KHÔNG tự áp dụng. Dùng `ipplane pool sync --preset presets/ca.yaml` (xem trước, gộp vào geo_pools, có backup).
+# Điền proxies và (nếu muốn) cidrs/asn rồi chạy `ipplane pool validate`.
+geo_pools:
+  - pool_id: ca-on-toronto
+    country: CA
+    subdivision: CA-ON
+    city: Toronto
+    proxies: []
+  - pool_id: ca-bc-vancouver
+    country: CA
+    subdivision: CA-BC
+    city: Vancouver
+    proxies: []
+  - pool_id: ca-qc-montreal
+    country: CA
+    subdivision: CA-QC
+    city: Montreal
+    proxies: []
+  - pool_id: ca-ab-calgary
+    country: CA
+    subdivision: CA-AB
+    city: Calgary
+    proxies: []

@@ -1,0 +1,18 @@
+# Preset mẫu KR: chỉ là dữ liệu mẫu, KHÔNG tự áp dụng. Dùng `ipplane pool sync --preset presets/kr.yaml` (xem trước, gộp vào geo_pools, có backup).
+# Điền proxies và (nếu muốn) cidrs/asn rồi chạy `ipplane pool validate`.
+geo_pools:
+  - pool_id: kr-11-seoul
+    country: KR
+    subdivision: KR-11
+    city: Seoul
+    proxies: []
+  - pool_id: kr-26-busan
+    country: KR
+    subdivision: KR-26
+    city: Busan
+    proxies: []
+  - pool_id: kr-27-daegu
+    country: KR
+    subdivision: KR-27
+    city: Daegu
+    proxies: []

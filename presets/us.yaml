@@ -1,0 +1,33 @@
+# Preset mẫu US: chỉ là dữ liệu mẫu, KHÔNG tự áp dụng. Dùng `ipplane pool sync --preset presets/us.yaml` (xem trước, gộp vào geo_pools, có backup).
+# Điền proxies và (nếu muốn) cidrs/asn rồi chạy `ipplane pool validate`.
+geo_pools:
+  - pool_id: us-ca-losangeles
+    country: US
+    subdivision: US-CA
+    city: Los Angeles
+    proxies: []
+  - pool_id: us-ny-newyork
+    country: US
+    subdivision: US-NY
+    city: New York
+    proxies: []
+  - pool_id: us-tx-dallas
+    country: US
+    subdivision: US-TX
+    city: Dallas
+    proxies: []
+  - pool_id: us-fl-miami
+    country: US
+    subdivision: US-FL
+    city: Miami
+    proxies: []
+  - pool_id: us-wa-seattle
+    country: US
+    subdivision: US-WA
+    city: Seattle
+    proxies: []
+  - pool_id: us-il-chicago
+    country: US
+    subdivision: US-IL
+    city: Chicago
+    proxies: []

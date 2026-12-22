@@ -17,7 +17,7 @@ use std::path::PathBuf;
 use ipplane_control_plane::cli::{load_fleet_config_from, system_resolver};
 use ipplane_control_plane::fleet::{FleetConfig, FleetPlan};
 
-const USAGE: &str = "usage: ipplane <validate|plan|run|cleanup> [--root DIR] [--ttl-ms N] [--journal FILE] [--allow-issues] [--force] [--headless] [--accounts-file FILE] [--resolve-dns]";
+const USAGE: &str = "usage: ipplane <validate|plan|run|cleanup|pool list|pool validate> [--root DIR] [--ttl-ms N] [--journal FILE] [--allow-issues] [--force] [--headless] [--accounts-file FILE] [--resolve-dns]";
 
 #[derive(Debug, PartialEq, Eq)]
 struct Opts {
@@ -30,14 +30,23 @@ struct Opts {
     headless: bool,
     accounts_file: Option<PathBuf>,
     resolve_dns: bool,
+    sub: Option<String>,
 }
 
 fn parse_opts(args: &[String]) -> Result<Opts, String> {
     let mut it = args.iter();
     let cmd = it.next().ok_or_else(|| USAGE.to_owned())?.clone();
-    if !["validate", "plan", "run", "cleanup"].contains(&cmd.as_str()) {
+    if !["validate", "plan", "run", "cleanup", "pool"].contains(&cmd.as_str()) {
         return Err(USAGE.to_owned());
     }
+    let sub = if cmd == "pool" {
+        match it.next().map(String::as_str) {
+            Some(s @ ("list" | "validate")) => Some(s.to_owned()),
+            _ => return Err(USAGE.to_owned()),
+        }
+    } else {
+        None
+    };
     let mut o = Opts {
         cmd,
         root: PathBuf::from("."),
@@ -48,6 +57,7 @@ fn parse_opts(args: &[String]) -> Result<Opts, String> {
         headless: false,
         accounts_file: None,
         resolve_dns: false,
+        sub,
     };
     while let Some(a) = it.next() {
         match a.as_str() {
@@ -124,6 +134,64 @@ fn resolver_for(on: bool) -> impl Fn(&str, u16) -> Option<std::net::IpAddr> {
     }
 }
 
+/// `ipplane pool list|validate`: the geo hierarchy, then BLOCK / WARN lines.
+/// Exit 2 = blocking problem (or any finding under `strict_geo`), 3 = warnings only, 0 = clean.
+fn pool_cmd(o: &Opts) -> i32 {
+    use ipplane_control_plane::pools;
+    let (pools_v, issues, banner) = match pools::check(&o.root, o.accounts_file.as_deref()) {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!("ipplane: {e}");
+            return 1;
+        }
+    };
+    let strict = ipplane_control_plane::policy_loader::load_policy(&o.root.join("policy.toml"))
+        .map(|p| p.strict_geo)
+        .unwrap_or(false);
+    println!("INFO pools file: {} pool(s)", pools_v.len());
+    print!("{}", pools::render_report(&pools_v, &issues, banner));
+    pool_exit(&issues, strict, banner)
+}
+
+/// The pool report appended to `validate` / `plan`; silent when no `geo_pools` are declared.
+fn pool_section(o: &Opts, strict: bool) -> i32 {
+    use ipplane_control_plane::pools;
+    match pools::check(&o.root, o.accounts_file.as_deref()) {
+        Ok((p, _, _)) if p.is_empty() => 0,
+        Ok((p, issues, banner)) => {
+            print!("{}", pools::render_report(&p, &issues, banner));
+            pool_exit(&issues, strict, banner)
+        }
+        Err(e) => {
+            eprintln!("ipplane: {e}");
+            2
+        }
+    }
+}
+
+fn merge_codes(a: i32, b: i32) -> i32 {
+    if a == 2 || b == 2 {
+        2
+    } else if a == 3 || b == 3 {
+        3
+    } else {
+        a.max(b)
+    }
+}
+
+fn pool_exit(issues: &[ipplane_domain::geo_pools::PoolIssue], strict: bool, banner: &str) -> i32 {
+    use ipplane_domain::geo_pools::Severity;
+    if issues.iter().any(|i| i.severity == Severity::Block)
+        || (strict && (!issues.is_empty() || banner == "missing"))
+    {
+        2
+    } else if issues.is_empty() {
+        0
+    } else {
+        3
+    }
+}
+
 fn load(o: &Opts) -> Result<(FleetConfig, FleetPlan), String> {
     let cfg = load_fleet_config_from(&o.root, o.accounts_file.as_deref(), &resolver(o))?;
     let plan = FleetPlan::build(&cfg).map_err(|e| e.to_string())?;
@@ -140,6 +208,7 @@ fn real_main(args: &[String]) -> i32 {
     };
     match o.cmd.as_str() {
         "cleanup" => cleanup(&o),
+        "pool" => pool_cmd(&o),
         "validate" | "plan" | "run" => {
             let (cfg, plan) = match load(&o) {
                 Ok(v) => v,
@@ -160,12 +229,18 @@ fn real_main(args: &[String]) -> i32 {
                         println!("UNPROTECTED {}: {msg}", acc.0);
                     }
                     let mismatches = print_geo(&o.root, &plan, cfg.policy.strict_geo);
-                    exit_code(issues.len(), mismatches)
+                    merge_codes(
+                        exit_code(issues.len(), mismatches),
+                        pool_section(&o, cfg.policy.strict_geo),
+                    )
                 }
                 "plan" => {
                     print!("{}", plan.render());
                     let mismatches = print_geo(&o.root, &plan, cfg.policy.strict_geo);
-                    exit_code(issues.len(), mismatches)
+                    merge_codes(
+                        exit_code(issues.len(), mismatches),
+                        pool_section(&o, cfg.policy.strict_geo),
+                    )
                 }
                 _ => {
                     if !issues.is_empty() && !o.allow_issues {

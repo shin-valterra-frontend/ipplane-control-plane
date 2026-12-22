@@ -12,4 +12,5 @@ pub mod geo_probe;
 pub mod intent;
 pub mod policy;
 pub mod policy_loader;
+pub mod pools;
 pub mod reconciler;
