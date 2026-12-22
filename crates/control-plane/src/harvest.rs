@@ -440,11 +440,15 @@ mod tests {
         let r = harvest(d.path(), &src, &o).unwrap();
         assert_eq!((r.added, r.checked), (2, 2));
         let r2 = harvest(d.path(), &src, &o).unwrap();
+        // the cap is per run: the third proxy arrives now and only it is checked
         assert_eq!(
-            r2.checked, 0,
-            "live proxies are not re-checked on every run"
+            (r2.added, r2.checked),
+            (1, 1),
+            "known live proxies are not re-checked"
         );
-        assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), 2);
+        assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), 3);
+        let r3 = harvest(d.path(), &src, &o).unwrap();
+        assert_eq!((r3.added, r3.checked), (0, 0));
     }
 
     #[test]
