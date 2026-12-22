@@ -291,7 +291,9 @@ pub struct CountryNode {
 /// Group pools by country > subdivision > city (`-` when a level is not declared), sorted.
 #[must_use]
 pub fn tree(pools: &[GeoPool]) -> Vec<CountryNode> {
-    let mut m: BTreeMap<&str, BTreeMap<&str, BTreeMap<&str, (usize, usize)>>> = BTreeMap::new();
+    type Cities<'a> = BTreeMap<&'a str, (usize, usize)>;
+    type Subs<'a> = BTreeMap<&'a str, Cities<'a>>;
+    let mut m: BTreeMap<&str, Subs<'_>> = BTreeMap::new();
     for p in pools {
         let e = m
             .entry(p.country.as_str())
