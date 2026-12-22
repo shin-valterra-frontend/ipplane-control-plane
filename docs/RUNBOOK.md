@@ -1,6 +1,6 @@
 # IppLane — Runbook (vận hành / rollback)
 
-Bản v0.1.0 · Windows 11 · cần PowerShell **Run as Administrator** khi chạy `run` / `cleanup`.
+Bản v0.1.1 · Windows 11 · cần PowerShell **Run as Administrator** khi chạy `run` / `cleanup`.
 
 ## 1. Cài đặt
 Giải nén zip vào một thư mục cố định, ví dụ `D:\ipplane\`. Trong đó có `ipplane.exe`, `policy.toml`, `presets.toml`, `docs\accounts.yaml`.

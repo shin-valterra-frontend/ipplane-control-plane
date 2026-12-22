@@ -1,6 +1,6 @@
 # Build the release and package it: ipplane-<version>-windows-x64.zip (+ SHA256SUMS).
-# Usage: powershell -File scripts/package.ps1 [-Version 0.1.0] [-Out dist] [-WithGui] [-Installer]
-param([string]$Version = "0.1.0", [string]$Out = "dist", [switch]$WithGui, [switch]$Installer)
+# Usage: powershell -File scripts/package.ps1 [-Version 0.1.1] [-Out dist] [-WithGui] [-Installer]
+param([string]$Version = "0.1.1", [string]$Out = "dist", [switch]$WithGui, [switch]$Installer)
 $ErrorActionPreference = "Stop"
 Set-Location (Split-Path -Parent $PSScriptRoot)
 
@@ -34,7 +34,7 @@ if ($WithGui -or $Installer) {
   Pop-Location
   Copy-Item app/src-tauri/target/release/ipplane-app.exe (Join-Path $dir "ipplane-gui.exe")
   if ($Installer) {
-    $built = Get-ChildItem app/src-tauri/target/release/bundle/nsis -Filter "*-setup.exe" | Select-Object -First 1
+    $built = Get-ChildItem app/src-tauri/target/release/bundle/nsis -Filter "*-setup.exe" | Sort-Object LastWriteTime -Descending | Select-Object -First 1
     if (-not $built) { throw "installer was not produced" }
     $setup = Join-Path $Out ("IppLane-" + $Version + "-windows-x64-setup.exe")
     Copy-Item $built.FullName $setup -Force

@@ -3,7 +3,7 @@
 # Usage: bash scripts/package.sh [version]        WITH_GUI=1 adds ipplane-gui; WITH_INSTALLER=1 also builds IppLane.app + .dmg (unsigned, unverified on real Macs)
 set -euo pipefail
 cd "$(dirname "$0")/.."
-VERSION="${1:-0.1.0}"
+VERSION="${1:-0.1.1}"
 ARCH="$(uname -m)"   # arm64 on Apple silicon
 NAME="ipplane-${VERSION}-macos-${ARCH}"
 DIR="dist/${NAME}"
