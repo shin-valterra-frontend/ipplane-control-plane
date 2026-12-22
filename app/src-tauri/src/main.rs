@@ -556,8 +556,11 @@ fn enrich_geo(st: &AppState, rows: &mut [AccountRow]) -> &'static str {
     let Ok(mut geo) = st.geo.lock() else {
         return "missing";
     };
-    if geo.inner().status() != "loaded" && (root().join(ipplane_control_plane::geo::DB_FILE).exists()
-            || root().join(ipplane_control_plane::geo::BUNDLED_DB_FILE).exists())
+    if geo.inner().status() != "loaded"
+        && (root().join(ipplane_control_plane::geo::DB_FILE).exists()
+            || root()
+                .join(ipplane_control_plane::geo::BUNDLED_DB_FILE)
+                .exists())
     {
         *geo = CachedLookup::new(GeoDb::load_from_root(&root()));
     }
@@ -1195,7 +1198,11 @@ fn set_subscription(url: String) -> Result<(), String> {
     if !u.is_empty() && !(u.starts_with("http://") || u.starts_with("https://")) {
         return Err("Subscription URL phải bắt đầu bằng http:// hoặc https://".into());
     }
-    s.paid = if u.is_empty() { Vec::new() } else { vec![u.to_owned()] };
+    s.paid = if u.is_empty() {
+        Vec::new()
+    } else {
+        vec![u.to_owned()]
+    };
     ipplane_control_plane::harvest::save_sources(&root(), &s)
 }
 
@@ -1342,19 +1349,34 @@ fn set_accounts_file(
 /// short, then `rematch`), write it with `.bak` + audit and reload only the accounts that changed.
 /// F4 / locked accounts are never touched (the matcher skips them). No dialog, no question.
 fn self_heal(app: &tauri::AppHandle) {
-    let Some(st) = app.try_state::<AppState>() else { return };
+    let Some(st) = app.try_state::<AppState>() else {
+        return;
+    };
     if !st.engine.lock().map(|g| g.is_some()).unwrap_or(false) {
         return;
     }
     let alive = ipplane_control_plane::pool_ops::load_health(&root());
-    let Ok((_, _, lines)) = ipplane_control_plane::pool_ops::plan(&root(), &accounts_path(), &alive, lab()) else {
+    let Ok((_, _, lines)) =
+        ipplane_control_plane::pool_ops::plan(&root(), &accounts_path(), &alive, lab())
+    else {
         return;
     };
     use ipplane_domain::proxy_pool::MatchAction;
-    if !lines.iter().any(|l| matches!(l.row.action, MatchAction::NeedsConfirm { .. } | MatchAction::Assign { .. })) {
+    if !lines.iter().any(|l| {
+        matches!(
+            l.row.action,
+            MatchAction::NeedsConfirm { .. } | MatchAction::Assign { .. }
+        )
+    }) {
         return;
     }
-    let Ok(rep) = ipplane_control_plane::autoon::prepare_real(&root(), &accounts_path(), lab(), true, &|_| {}) else {
+    let Ok(rep) = ipplane_control_plane::autoon::prepare_real(
+        &root(),
+        &accounts_path(),
+        lab(),
+        true,
+        &|_| {},
+    ) else {
         return;
     };
     if rep.assigned.is_empty() {
@@ -1367,7 +1389,10 @@ fn self_heal(app: &tauri::AppHandle) {
             }
         }
     }
-    let _ = app.emit("ipplane-toast", format!("Đã tự thay proxy cho {} tài khoản", rep.assigned.len()));
+    let _ = app.emit(
+        "ipplane-toast",
+        format!("Đã tự thay proxy cho {} tài khoản", rep.assigned.len()),
+    );
 }
 
 fn start_health_thread(app: tauri::AppHandle) {
