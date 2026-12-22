@@ -252,6 +252,17 @@ pub struct StatusRow {
     pub probation_pct: Option<u8>,
 }
 
+/// Per-group summary (operator groups from `accounts.yaml`; `ungrouped` otherwise).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GroupRow {
+    pub group: String,
+    pub accounts: u32,
+    /// Accounts in the Active state.
+    pub active: u32,
+    /// Accounts failed over or quarantined.
+    pub dead: u32,
+}
+
 struct AccState {
     session: SessionState,
     blocked: bool,
@@ -418,15 +429,37 @@ impl<B: FleetBackend> Fleet<B> {
     /// # Errors
     /// Never today; reserved for journal failures.
     pub fn reconcile(&mut self) -> Result<bool, FleetError> {
-        if self.backend.armed() {
-            return Ok(false);
+        let mut did = false;
+        if !self.backend.armed() {
+            self.log
+                .push("dead-man expired: rules were removed, re-pushing now".into());
+            if let Err(e) = self.backend.resync() {
+                self.log.push(format!("resync failed: {e}"));
+            }
+            did = true;
         }
-        self.log
-            .push("dead-man expired: rules were removed, re-pushing now".into());
-        if let Err(e) = self.backend.resync() {
-            self.log.push(format!("resync failed: {e}"));
+        // A dead account whose kill failed earlier is still leaking: try again.
+        let pending: Vec<AccountId> = self
+            .plan
+            .entries
+            .iter()
+            .filter(|e| {
+                let st = &self.state[&e.id];
+                e.lane.is_some()
+                    && e.profile.killswitch != ProfileKillMode::Off
+                    && !st.blocked
+                    && matches!(
+                        st.session,
+                        SessionState::Failover | SessionState::Quarantined
+                    )
+            })
+            .map(|e| e.id.clone())
+            .collect();
+        for who in pending {
+            did = true;
+            self.kill_lane_if_configured(&who)?;
         }
-        Ok(true)
+        Ok(did)
     }
 
     /// Release the lane first; only a released (or never blocked) account becomes Active.
@@ -576,6 +609,63 @@ impl<B: FleetBackend> Fleet<B> {
                 }
             })
             .collect()
+    }
+
+    /// Whether the backend's rules are currently in force.
+    #[must_use]
+    pub fn armed(&self) -> bool {
+        self.backend.armed()
+    }
+
+    /// Failed-over or quarantined accounts with their group (`ungrouped` if none).
+    #[must_use]
+    pub fn dead_accounts(&self) -> Vec<(AccountId, String)> {
+        self.plan
+            .entries
+            .iter()
+            .filter(|e| {
+                matches!(
+                    self.state[&e.id].session,
+                    SessionState::Failover | SessionState::Quarantined
+                )
+            })
+            .map(|e| {
+                (
+                    e.id.clone(),
+                    e.account
+                        .group
+                        .clone()
+                        .unwrap_or_else(|| "ungrouped".to_owned()),
+                )
+            })
+            .collect()
+    }
+
+    /// Summary per operator group, sorted by group name.
+    #[must_use]
+    pub fn group_status(&self) -> Vec<GroupRow> {
+        let mut map: std::collections::BTreeMap<String, GroupRow> =
+            std::collections::BTreeMap::new();
+        for e in &self.plan.entries {
+            let name = e
+                .account
+                .group
+                .clone()
+                .unwrap_or_else(|| "ungrouped".to_owned());
+            let row = map.entry(name.clone()).or_insert(GroupRow {
+                group: name,
+                accounts: 0,
+                active: 0,
+                dead: 0,
+            });
+            row.accounts += 1;
+            match self.state[&e.id].session {
+                SessionState::Active => row.active += 1,
+                SessionState::Failover | SessionState::Quarantined => row.dead += 1,
+                _ => {}
+            }
+        }
+        map.into_values().collect()
     }
 
     /// Operational log (newest last).
@@ -988,6 +1078,58 @@ mod tests {
         assert!(fake.events().contains(&"resync".to_string()));
         assert!(fleet.log().iter().any(|l| l.contains("dead-man")));
         assert!(!fleet.reconcile().unwrap());
+    }
+
+    #[test]
+    fn group_status_counts_active_and_dead_accounts_per_group() {
+        let mut cfg = config(ACCOUNTS);
+        cfg.accounts[1].group = Some("ig".into());
+        cfg.accounts[2].group = Some("ig".into());
+        cfg.accounts[3].group = Some("fb".into());
+        let plan = FleetPlan::build(&cfg).unwrap();
+        let mut fleet = Fleet::start(
+            plan,
+            Fake::default(),
+            Arc::new(ManualClock::new(1_000_000)),
+            None,
+        )
+        .unwrap();
+        let dead = fleet.status()[3].account.clone();
+        fleet.on_signal(&dead, &netfail()).unwrap();
+        let g = fleet.group_status();
+        let by = |n: &str| g.iter().find(|r| r.group == n).unwrap().clone();
+        assert_eq!(
+            (by("ig").accounts, by("ig").active, by("ig").dead),
+            (2, 2, 0)
+        );
+        assert_eq!(
+            (by("fb").accounts, by("fb").active, by("fb").dead),
+            (1, 0, 1)
+        );
+        assert_eq!(by("ungrouped").accounts, 2);
+    }
+
+    #[test]
+    fn failed_kill_is_retried_on_the_next_reconcile() {
+        let (mut fleet, fake, _c) = running();
+        fake.fail_kill.lock().unwrap().push("acc_us_01".into());
+        fleet.on_signal(&id("acc_us_01"), &netfail()).unwrap();
+        assert!(
+            !row(&fleet.status(), "acc_us_01").lane_blocked,
+            "kill failed"
+        );
+        assert!(
+            fleet.reconcile().unwrap(),
+            "retry attempted (still failing)"
+        );
+        assert!(!row(&fleet.status(), "acc_us_01").lane_blocked);
+        fake.fail_kill.lock().unwrap().clear();
+        assert!(fleet.reconcile().unwrap());
+        assert!(
+            row(&fleet.status(), "acc_us_01").lane_blocked,
+            "retry succeeded"
+        );
+        assert!(!fleet.reconcile().unwrap(), "nothing left to repair");
     }
 
     #[test]

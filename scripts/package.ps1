@@ -1,6 +1,6 @@
 # Build the release and package it: ipplane-<version>-windows-x64.zip (+ SHA256SUMS).
-# Usage: powershell -File scripts/package.ps1 [-Version 0.1.0] [-Out dist]
-param([string]$Version = "0.1.0", [string]$Out = "dist")
+# Usage: powershell -File scripts/package.ps1 [-Version 0.1.0] [-Out dist] [-WithGui]
+param([string]$Version = "0.1.0", [string]$Out = "dist", [switch]$WithGui)
 $ErrorActionPreference = "Stop"
 Set-Location (Split-Path -Parent $PSScriptRoot)
 
@@ -16,6 +16,15 @@ Copy-Item policy.toml, presets.toml $dir
 Copy-Item docs/accounts.yaml (Join-Path $dir "docs/accounts.yaml")
 Copy-Item docs/RUNBOOK.md, docs/wfp-safety.md (Join-Path $dir "docs")
 Set-Content (Join-Path $dir "VERSION") $Version
+if ($WithGui) {
+  Push-Location app
+  npm ci
+  if ($LASTEXITCODE -ne 0) { throw "npm ci failed" }
+  npm run tauri -- build --no-bundle
+  if ($LASTEXITCODE -ne 0) { throw "GUI build failed" }
+  Pop-Location
+  Copy-Item app/src-tauri/target/release/ipplane-app.exe (Join-Path $dir "ipplane-gui.exe")
+}
 
 # Self-test the packaged binary on a clean config (IP-literal proxies, nothing touches the network).
 $tmp = Join-Path ([System.IO.Path]::GetTempPath()) ("ipplane-selftest-" + [guid]::NewGuid())

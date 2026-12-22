@@ -41,10 +41,18 @@ pub enum CheckKind {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
     Status,
+    /// One line of JSON for GUIs and scripts.
+    Snapshot,
     Log,
     Quit,
-    Signal { account: String, kind: SignalKind },
-    Check { account: String, result: CheckKind },
+    Signal {
+        account: String,
+        kind: SignalKind,
+    },
+    Check {
+        account: String,
+        result: CheckKind,
+    },
 }
 
 /// Parse one command line.
@@ -55,6 +63,7 @@ pub fn parse_command(line: &str) -> Result<Command, String> {
     let words: Vec<&str> = line.split_whitespace().collect();
     match words.as_slice() {
         ["status"] => Ok(Command::Status),
+        ["snapshot"] => Ok(Command::Snapshot),
         ["log"] => Ok(Command::Log),
         ["quit" | "exit"] => Ok(Command::Quit),
         ["signal", account, kind] => {
@@ -95,6 +104,37 @@ pub fn execute<B: FleetBackend>(fleet: &mut Fleet<B>, cmd: &Command) -> Result<S
     match cmd {
         Command::Quit => Ok("bye".to_owned()),
         Command::Log => Ok(fleet.log().join("\n")),
+        Command::Snapshot => {
+            let rows = fleet.status();
+            let groups: Vec<serde_json::Value> = fleet
+                .group_status()
+                .into_iter()
+                .map(|g| {
+                    serde_json::json!({
+                        "group": g.group, "accounts": g.accounts,
+                        "active": g.active, "dead": g.dead,
+                    })
+                })
+                .collect();
+            let active = rows
+                .iter()
+                .filter(|r| r.state == ipplane_domain::session_state::SessionState::Active)
+                .count();
+            Ok(serde_json::json!({
+                "total": rows.len(),
+                "active": active,
+                "blocked": rows.iter().filter(|r| r.lane_blocked).count(),
+                "paused": fleet.is_paused(),
+                "armed": fleet.armed(),
+                "groups": groups,
+                "dead": fleet
+                    .dead_accounts()
+                    .into_iter()
+                    .map(|(id, group)| serde_json::json!({ "id": id.0, "group": group }))
+                    .collect::<Vec<_>>(),
+            })
+            .to_string())
+        }
         Command::Status => {
             let mut out = format!(
                 "pool: {}\n",
@@ -356,6 +396,37 @@ mod tests {
         .unwrap();
         assert_eq!(calls.get(), 1);
         assert_eq!(cfg.resolved.len(), 3);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn snapshot_is_one_line_of_json_with_groups_and_counts() {
+        let dir = std::env::temp_dir().join(format!("ipplane-snap-{}", std::process::id()));
+        write_config(&dir, "socks5://203.0.113.20:1080");
+        let mut fleet = fleet_from(&dir);
+        assert_eq!(parse_command("snapshot").unwrap(), Command::Snapshot);
+        let text = execute(&mut fleet, &Command::Snapshot).unwrap();
+        assert!(!text.contains('\n'), "single line so a reader can frame it");
+        let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(v["total"], 2);
+        assert_eq!(v["active"], 2);
+        assert_eq!(v["paused"], false);
+        assert_eq!(v["armed"], true);
+        assert_eq!(v["groups"][0]["group"], "ungrouped");
+        assert_eq!(v["groups"][0]["accounts"], 2);
+        assert_eq!(v["dead"].as_array().unwrap().len(), 0);
+        execute(
+            &mut fleet,
+            &Command::Signal {
+                account: "acc_a".into(),
+                kind: SignalKind::NetFail,
+            },
+        )
+        .unwrap();
+        let v: serde_json::Value =
+            serde_json::from_str(&execute(&mut fleet, &Command::Snapshot).unwrap()).unwrap();
+        assert_eq!(v["dead"][0]["id"], "acc_a");
+        assert_eq!(v["dead"][0]["group"], "ungrouped");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
