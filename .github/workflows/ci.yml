@@ -87,6 +87,7 @@ jobs:
           IPPLANE_WFP_SMOKE: "1"
           IPPLANE_BIN: ${{ github.workspace }}/target/release
   macos-arm64:
+    continue-on-error: true   # first real macOS runs: informational until proven
     runs-on: macos-latest   # Apple silicon (arm64); macos-14 is 'not supported' for this account
     steps:
       - uses: actions/checkout@v4
