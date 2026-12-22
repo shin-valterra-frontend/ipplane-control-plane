@@ -136,6 +136,8 @@ fn rs_tree_matches_f1() {
         "domain/src/blast.rs",
         "domain/src/quarantine.rs",
         "domain/src/lease.rs",
+        // Step 3 (delegated by Shin, 2026-12-22): #8 kill switch planning.
+        "domain/src/killswitch.rs",
         "domain/tests/f1_import_dag.rs",
         "domain/tests/f2_429_no_failover.rs",
         "domain/tests/f3_quorum_vote.rs",

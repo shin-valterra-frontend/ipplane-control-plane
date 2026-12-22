@@ -10,6 +10,7 @@ pub mod challenge;
 pub mod clock;
 pub mod error;
 pub mod journal;
+pub mod killswitch;
 pub mod lease;
 pub mod quarantine;
 pub mod queue;
