@@ -3,6 +3,8 @@
 //! Safety model: only PERMIT filters are installed, inside a *dynamic* WFP session, so they can
 //! never cut connectivity and Windows removes them when the session handle closes (also on crash).
 
+use std::net::IpAddr;
+
 use ipplane_domain::quarantine::{BypassSet, Plane};
 use ipplane_domain::snapshot::RuleDescriptor;
 
@@ -18,13 +20,23 @@ pub enum WfpLayer {
     AuthConnectV4,
     /// `FWPM_LAYER_ALE_AUTH_RECV_ACCEPT_V4` (inbound connections).
     AuthRecvAcceptV4,
+    /// `FWPM_LAYER_ALE_AUTH_CONNECT_V6`.
+    AuthConnectV6,
+    /// `FWPM_LAYER_ALE_AUTH_RECV_ACCEPT_V6`.
+    AuthRecvAcceptV6,
 }
 
 impl WfpLayer {
+    fn is_accept(self) -> bool {
+        matches!(self, Self::AuthRecvAcceptV4 | Self::AuthRecvAcceptV6)
+    }
+
     fn suffix(self) -> &'static str {
         match self {
             Self::AuthConnectV4 => "connect",
             Self::AuthRecvAcceptV4 => "accept",
+            Self::AuthConnectV6 => "connect6",
+            Self::AuthRecvAcceptV6 => "accept6",
         }
     }
 }
@@ -43,6 +55,8 @@ pub enum PortSide {
 pub enum WfpMatch {
     /// Remote IPv4 address under a mask (host byte order).
     RemoteV4 { addr: u32, mask: u32 },
+    /// Remote IPv6 network (address bytes in network order, prefix length).
+    RemoteV6 { addr: [u8; 16], prefix: u8 },
     /// IP protocol number (6 = TCP, 17 = UDP) and a port on the given side.
     ProtoPort {
         proto: u8,
@@ -78,59 +92,78 @@ fn v4_mask(prefix: u8) -> u32 {
     }
 }
 
-/// PERMIT filters for the bypass set: each Control CIDR and each media port on both the
-/// connect and the accept layer, in [`plan_bypass_filters`](crate::win::filters::plan_bypass_filters) order.
+const V4_LAYERS: [WfpLayer; 2] = [WfpLayer::AuthConnectV4, WfpLayer::AuthRecvAcceptV4];
+const V6_LAYERS: [WfpLayer; 2] = [WfpLayer::AuthConnectV6, WfpLayer::AuthRecvAcceptV6];
+const ALL_LAYERS: [WfpLayer; 4] = [
+    WfpLayer::AuthConnectV4,
+    WfpLayer::AuthRecvAcceptV4,
+    WfpLayer::AuthConnectV6,
+    WfpLayer::AuthRecvAcceptV6,
+];
+
+/// PERMIT filters for the bypass set. IPv4 CIDRs go on the V4 connect/accept layers, IPv6 CIDRs
+/// on the V6 layers, media ports on all four (accept layers match the local port). Ordered by
+/// layer, then in [`plan_bypass_filters`](crate::win::filters::plan_bypass_filters) order.
 #[must_use]
 pub fn filter_specs(bypass: &BypassSet) -> Vec<WfpFilterSpec> {
-    let mut rules: Vec<(String, WfpMatch, u8)> = Vec::new();
     let ctl = FilterPriority::from_plane(Plane::Control);
     let media = FilterPriority::from_plane(Plane::Media);
+    let mut rules: Vec<(String, WfpMatch, u8, &'static [WfpLayer])> = Vec::new();
     for c in bypass.cidrs() {
-        let mask = v4_mask(c.prefix);
-        rules.push((
-            ctl.tag(&c.to_string()),
-            WfpMatch::RemoteV4 {
-                addr: u32::from(c.net) & mask,
-                mask,
-            },
-            weight_of(ctl),
-        ));
+        let (matcher, layers): (WfpMatch, &'static [WfpLayer]) = match c.net {
+            IpAddr::V4(v4) => {
+                let mask = v4_mask(c.prefix);
+                (
+                    WfpMatch::RemoteV4 {
+                        addr: u32::from(v4) & mask,
+                        mask,
+                    },
+                    &V4_LAYERS,
+                )
+            }
+            IpAddr::V6(v6) => (
+                WfpMatch::RemoteV6 {
+                    addr: v6.octets(),
+                    prefix: c.prefix,
+                },
+                &V6_LAYERS,
+            ),
+        };
+        rules.push((ctl.tag(&c.to_string()), matcher, weight_of(ctl), layers));
     }
-    for &port in bypass.media_udp_ports() {
-        rules.push((
-            media.tag(&format!("udp-{port}")),
-            WfpMatch::ProtoPort {
-                proto: 17,
-                port,
-                side: PortSide::Remote,
-            },
-            weight_of(media),
-        ));
+    for (proto, name, ports) in [
+        (17u8, "udp", bypass.media_udp_ports()),
+        (6u8, "tcp", bypass.media_tcp_ports()),
+    ] {
+        for &port in ports {
+            rules.push((
+                media.tag(&format!("{name}-{port}")),
+                WfpMatch::ProtoPort {
+                    proto,
+                    port,
+                    side: PortSide::Remote,
+                },
+                weight_of(media),
+                &ALL_LAYERS,
+            ));
+        }
     }
-    for &port in bypass.media_tcp_ports() {
-        rules.push((
-            media.tag(&format!("tcp-{port}")),
-            WfpMatch::ProtoPort {
-                proto: 6,
-                port,
-                side: PortSide::Remote,
-            },
-            weight_of(media),
-        ));
-    }
-    let mut out = Vec::with_capacity(rules.len() * 2);
-    for layer in [WfpLayer::AuthConnectV4, WfpLayer::AuthRecvAcceptV4] {
-        for (tag, matcher, weight) in &rules {
-            // Inbound media arrives on our listening port, so the accept layer matches the local port.
-            let matcher = match (*matcher, layer) {
-                (WfpMatch::ProtoPort { proto, port, .. }, WfpLayer::AuthRecvAcceptV4) => {
+    let mut out = Vec::new();
+    for layer in ALL_LAYERS {
+        for (tag, matcher, weight, layers) in &rules {
+            if !layers.contains(&layer) {
+                continue;
+            }
+            // Inbound media arrives on our listening port, so accept layers match the local port.
+            let matcher = match *matcher {
+                WfpMatch::ProtoPort { proto, port, .. } if layer.is_accept() => {
                     WfpMatch::ProtoPort {
                         proto,
                         port,
                         side: PortSide::Local,
                     }
                 }
-                (m, _) => m,
+                m => m,
             };
             out.push(WfpFilterSpec {
                 name: format!("{tag}@{}", layer.suffix()),
@@ -188,10 +221,14 @@ mod sys {
         FwpmTransactionCommit0, FWPM_ACTION0, FWPM_CONDITION_IP_LOCAL_PORT,
         FWPM_CONDITION_IP_PROTOCOL, FWPM_CONDITION_IP_REMOTE_ADDRESS,
         FWPM_CONDITION_IP_REMOTE_PORT, FWPM_DISPLAY_DATA0, FWPM_FILTER0, FWPM_FILTER_CONDITION0,
-        FWPM_LAYER_ALE_AUTH_CONNECT_V4, FWPM_LAYER_ALE_AUTH_RECV_ACCEPT_V4, FWPM_SESSION0,
+        FWPM_LAYER_ALE_AUTH_CONNECT_V4, FWPM_LAYER_ALE_AUTH_CONNECT_V6,
+        FWPM_LAYER_ALE_AUTH_RECV_ACCEPT_V4, FWPM_LAYER_ALE_AUTH_RECV_ACCEPT_V6, FWPM_SESSION0,
         FWPM_SESSION_FLAG_DYNAMIC, FWPM_SUBLAYER0, FWP_ACTION_PERMIT, FWP_CONDITION_VALUE0,
         FWP_CONDITION_VALUE0_0, FWP_MATCH_EQUAL, FWP_UINT16, FWP_UINT8, FWP_V4_ADDR_AND_MASK,
         FWP_V4_ADDR_MASK, FWP_VALUE0, FWP_VALUE0_0,
+    };
+    use windows::Win32::NetworkManagement::WindowsFilteringPlatform::{
+        FWP_V6_ADDR_AND_MASK, FWP_V6_ADDR_MASK,
     };
     use windows::Win32::System::Rpc::RPC_C_AUTHN_WINNT;
 
@@ -375,7 +412,17 @@ mod sys {
             let mut name = wide(&spec.name);
             let mut addr_mask = match spec.matcher {
                 WfpMatch::RemoteV4 { addr, mask } => FWP_V4_ADDR_AND_MASK { addr, mask },
-                WfpMatch::ProtoPort { .. } => FWP_V4_ADDR_AND_MASK { addr: 0, mask: 0 },
+                _ => FWP_V4_ADDR_AND_MASK { addr: 0, mask: 0 },
+            };
+            let mut addr6 = match spec.matcher {
+                WfpMatch::RemoteV6 { addr, prefix } => FWP_V6_ADDR_AND_MASK {
+                    addr,
+                    prefixLength: prefix,
+                },
+                _ => FWP_V6_ADDR_AND_MASK {
+                    addr: [0; 16],
+                    prefixLength: 0,
+                },
             };
             let mut conds: Vec<FWPM_FILTER_CONDITION0> = match spec.matcher {
                 WfpMatch::RemoteV4 { .. } => {
@@ -386,6 +433,18 @@ mod sys {
                             r#type: FWP_V4_ADDR_MASK,
                             Anonymous: FWP_CONDITION_VALUE0_0 {
                                 v4AddrMask: std::ptr::addr_of_mut!(addr_mask),
+                            },
+                        },
+                    }]
+                }
+                WfpMatch::RemoteV6 { .. } => {
+                    vec![FWPM_FILTER_CONDITION0 {
+                        fieldKey: FWPM_CONDITION_IP_REMOTE_ADDRESS,
+                        matchType: FWP_MATCH_EQUAL,
+                        conditionValue: FWP_CONDITION_VALUE0 {
+                            r#type: FWP_V6_ADDR_MASK,
+                            Anonymous: FWP_CONDITION_VALUE0_0 {
+                                v6AddrMask: std::ptr::addr_of_mut!(addr6),
                             },
                         },
                     }]
@@ -420,6 +479,8 @@ mod sys {
                 layerKey: match spec.layer {
                     WfpLayer::AuthConnectV4 => FWPM_LAYER_ALE_AUTH_CONNECT_V4,
                     WfpLayer::AuthRecvAcceptV4 => FWPM_LAYER_ALE_AUTH_RECV_ACCEPT_V4,
+                    WfpLayer::AuthConnectV6 => FWPM_LAYER_ALE_AUTH_CONNECT_V6,
+                    WfpLayer::AuthRecvAcceptV6 => FWPM_LAYER_ALE_AUTH_RECV_ACCEPT_V6,
                 },
                 subLayerKey: sublayer_key(),
                 weight: FWP_VALUE0 {
@@ -435,7 +496,7 @@ mod sys {
                 ..Default::default()
             };
             let mut id = 0u64;
-            // SAFETY: `filter`, `conds`, `addr_mask` and `name` are all alive until after the call
+            // SAFETY: `filter`, `conds`, `addr_mask`, `addr6` and `name` are all alive until after the call
             // and the pointers inside `filter` point into them; WFP copies what it keeps.
             let code = unsafe { FwpmFilterAdd0(self.handle, &filter, None, Some(&mut id)) };
             check("FwpmFilterAdd0", code)?;
@@ -616,23 +677,15 @@ mod tests {
     }
 
     #[test]
-    fn two_layers_per_rule() {
+    fn layers_per_rule_by_family() {
+        // Two v4 CIDRs on 2 layers each, plus two media ports (udp, tcp) on all 4 layers.
         let specs = filter_specs(&bypass());
-        assert_eq!(specs.len(), 8);
-        assert_eq!(
-            specs
-                .iter()
-                .filter(|s| s.layer == WfpLayer::AuthConnectV4)
-                .count(),
-            4
-        );
-        assert_eq!(
-            specs
-                .iter()
-                .filter(|s| s.layer == WfpLayer::AuthRecvAcceptV4)
-                .count(),
-            4
-        );
+        assert_eq!(specs.len(), 2 * 2 + 2 * 4);
+        let on = |l: WfpLayer| specs.iter().filter(|s| s.layer == l).count();
+        assert_eq!(on(WfpLayer::AuthConnectV4), 4);
+        assert_eq!(on(WfpLayer::AuthRecvAcceptV4), 4);
+        assert_eq!(on(WfpLayer::AuthConnectV6), 2);
+        assert_eq!(on(WfpLayer::AuthRecvAcceptV6), 2);
     }
 
     #[test]
@@ -730,5 +783,72 @@ mod tests {
             IPPLANE_SUBLAYER_GUID,
             0x6c1b_2f0e_7a44_4f3e_9d2a_1f3b_5e8c_9a01
         );
+    }
+
+    fn bypass_v6() -> BypassSet {
+        BypassSet::from_policy(
+            &["10.0.0.0/8".into(), "fd7a:115c:a1e0::/48".into()],
+            &[9000],
+            &[],
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn v6_cidr_uses_v6_layers_only() {
+        let specs = filter_specs(&bypass_v6());
+        let v6: Vec<_> = specs
+            .iter()
+            .filter(|s| s.name.starts_with("ipplane-ctl-fd7a"))
+            .collect();
+        assert_eq!(v6.len(), 2);
+        assert!(v6.iter().all(|s| matches!(
+            s.layer,
+            WfpLayer::AuthConnectV6 | WfpLayer::AuthRecvAcceptV6
+        )));
+        let mut want = [0u8; 16];
+        want[..6].copy_from_slice(&[0xfd, 0x7a, 0x11, 0x5c, 0xa1, 0xe0]);
+        assert_eq!(
+            v6[0].matcher,
+            WfpMatch::RemoteV6 {
+                addr: want,
+                prefix: 48
+            }
+        );
+        let v4: Vec<_> = specs
+            .iter()
+            .filter(|s| s.name.starts_with("ipplane-ctl-10."))
+            .collect();
+        assert!(v4.iter().all(|s| matches!(
+            s.layer,
+            WfpLayer::AuthConnectV4 | WfpLayer::AuthRecvAcceptV4
+        )));
+    }
+
+    #[test]
+    fn media_ports_cover_v4_and_v6() {
+        let specs = filter_specs(&bypass_v6());
+        let media: Vec<_> = specs
+            .iter()
+            .filter(|s| s.name.starts_with("ipplane-media-udp-9000"))
+            .collect();
+        assert_eq!(media.len(), 4);
+        let names: Vec<_> = media.iter().map(|s| s.name.as_str()).collect();
+        for n in ["@connect", "@accept", "@connect6", "@accept6"] {
+            assert!(names.iter().any(|x| x.ends_with(n)), "{n} in {names:?}");
+        }
+    }
+
+    #[test]
+    fn rules_from_names_collapse_v6_layers() {
+        let names: Vec<String> = filter_specs(&bypass_v6())
+            .into_iter()
+            .map(|s| s.name)
+            .collect();
+        let mut got = rules_from_names(&names);
+        let mut want = crate::win::filters::plan_bypass_filters(&bypass_v6());
+        got.sort_by(|a, b| a.tag.cmp(&b.tag));
+        want.sort_by(|a, b| a.tag.cmp(&b.tag));
+        assert_eq!(got, want);
     }
 }

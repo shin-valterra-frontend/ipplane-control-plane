@@ -68,6 +68,7 @@ impl Default for Policy {
                     "100.64.0.0/10".into(),
                     "192.168.0.0/16".into(),
                     "10.0.0.0/8".into(),
+                    "fd7a:115c:a1e0::/48".into(),
                 ],
                 media_udp_ports: vec![9000],
                 media_tcp_ports: vec![1935],

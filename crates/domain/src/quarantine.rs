@@ -1,7 +1,7 @@
 //! #13 quarantine scope: only the Account plane may be quarantined; Control and Media are protected.
 
 use std::fmt;
-use std::net::{IpAddr, Ipv4Addr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 use crate::accounts_loader::AccountId;
 use crate::error::DomainError;
@@ -61,49 +61,76 @@ pub enum Proto {
     Udp,
 }
 
-/// IPv4 network in CIDR form.
+/// IPv4 or IPv6 network in CIDR form (host bits always cleared).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Cidr {
-    pub net: Ipv4Addr,
+    pub net: IpAddr,
     pub prefix: u8,
 }
 
+fn mask_bits(prefix: u8, width: u32) -> u128 {
+    if prefix == 0 {
+        0
+    } else {
+        let full = if width == 128 {
+            u128::MAX
+        } else {
+            (1u128 << width) - 1
+        };
+        (full << (width - u32::from(prefix))) & full
+    }
+}
+
 impl Cidr {
-    /// Parse `a.b.c.d/n`.
+    /// Parse `a.b.c.d/n` (n ≤ 32) or `x:y::z/n` (n ≤ 128) and clear the host bits.
     ///
     /// # Errors
-    /// [`DomainError::Parse`] for a missing prefix, a prefix above 32, or a non-IPv4 address.
+    /// [`DomainError::Parse`] for a missing prefix, a prefix too large for the family, or a bad address.
     pub fn parse(s: &str) -> Result<Self, DomainError> {
-        let bad = || DomainError::Parse(format!("invalid IPv4 CIDR: {s}"));
+        let bad = || DomainError::Parse(format!("invalid CIDR: {s}"));
         let (addr, len) = s.split_once('/').ok_or_else(bad)?;
-        let net: Ipv4Addr = addr.parse().map_err(|_| bad())?;
+        let ip: IpAddr = addr.parse().map_err(|_| bad())?;
         let prefix: u8 = len.parse().map_err(|_| bad())?;
-        if prefix > 32 {
-            return Err(bad());
-        }
-        let raw = Self { net, prefix };
-        // Normalise host bits so `10.0.0.5/8` is stored (and tagged) as `10.0.0.0/8`.
-        Ok(Self {
-            net: Ipv4Addr::from(u32::from(net) & raw.mask()),
-            prefix,
-        })
+        let net = match ip {
+            IpAddr::V4(v4) => {
+                if prefix > 32 {
+                    return Err(bad());
+                }
+                // The mask fits in 32 bits for a v4 width, so the narrowing is exact.
+                #[allow(clippy::cast_possible_truncation)]
+                let m = mask_bits(prefix, 32) as u32;
+                IpAddr::V4(Ipv4Addr::from(u32::from(v4) & m))
+            }
+            IpAddr::V6(v6) => {
+                if prefix > 128 {
+                    return Err(bad());
+                }
+                IpAddr::V6(Ipv6Addr::from(u128::from(v6) & mask_bits(prefix, 128)))
+            }
+        };
+        Ok(Self { net, prefix })
     }
 
-    fn mask(self) -> u32 {
-        if self.prefix == 0 {
-            0
-        } else {
-            u32::MAX << (32 - u32::from(self.prefix))
-        }
+    /// Whether this is an IPv6 network.
+    #[must_use]
+    pub fn is_v6(self) -> bool {
+        self.net.is_ipv6()
     }
 
     /// Whether `ip` lies inside this network. IPv4-mapped IPv6 (`::ffff:a.b.c.d`, as reported by
-    /// dual-stack sockets) is treated as IPv4; other IPv6 never matches.
+    /// dual-stack sockets) is treated as IPv4; families never cross-match otherwise.
     #[must_use]
     pub fn contains(self, ip: IpAddr) -> bool {
-        match ip.to_canonical() {
-            IpAddr::V4(v4) => (u32::from(v4) & self.mask()) == (u32::from(self.net) & self.mask()),
-            IpAddr::V6(_) => false,
+        match (self.net, ip.to_canonical()) {
+            (IpAddr::V4(net), IpAddr::V4(v4)) => {
+                let m = mask_bits(self.prefix, 32);
+                (u128::from(u32::from(v4)) & m) == (u128::from(u32::from(net)) & m)
+            }
+            (IpAddr::V6(net), IpAddr::V6(v6)) => {
+                let m = mask_bits(self.prefix, 128);
+                (u128::from(v6) & m) == (u128::from(net) & m)
+            }
+            _ => false,
         }
     }
 }
@@ -289,7 +316,13 @@ mod tests {
 
     #[test]
     fn bad_cidr_is_err() {
-        for bad in ["10.0.0.0", "10.0.0.0/33", "300.0.0.0/8", "fe80::/10"] {
+        for bad in [
+            "10.0.0.0",
+            "10.0.0.0/33",
+            "300.0.0.0/8",
+            "fe80::/129",
+            "fd7a::",
+        ] {
             assert!(
                 BypassSet::from_policy(&[bad.to_string()], &[], &[]).is_err(),
                 "{bad}"
@@ -321,5 +354,33 @@ mod tests {
     #[test]
     fn host_bits_are_normalised() {
         assert_eq!(Cidr::parse("10.0.0.5/8").unwrap().to_string(), "10.0.0.0/8");
+    }
+
+    #[test]
+    fn tailscale_v6_is_control() {
+        let b = BypassSet::from_policy(&["fd7a:115c:a1e0::/48".into()], &[], &[]).unwrap();
+        assert_eq!(
+            b.plane_of(ip("fd7a:115c:a1e0:1234::1"), Proto::Udp, 41641),
+            Plane::Control
+        );
+        assert_eq!(
+            b.plane_of(ip("fd7a:115c:a1e1::1"), Proto::Udp, 41641),
+            Plane::Account
+        );
+        assert_eq!(b.plane_of(ip("10.0.0.1"), Proto::Tcp, 1), Plane::Account);
+    }
+
+    #[test]
+    fn v6_host_bits_normalised() {
+        let c = Cidr::parse("fd7a:115c:a1e0:ab::1/48").unwrap();
+        assert_eq!(c.to_string(), "fd7a:115c:a1e0::/48");
+        assert!(c.is_v6());
+        assert!(!Cidr::parse("10.0.0.0/8").unwrap().is_v6());
+    }
+
+    #[test]
+    fn v4_cidr_never_matches_plain_v6() {
+        let b = BypassSet::from_policy(&["10.0.0.0/8".into()], &[], &[]).unwrap();
+        assert_eq!(b.plane_of(ip("a00::1"), Proto::Tcp, 1), Plane::Account);
     }
 }
