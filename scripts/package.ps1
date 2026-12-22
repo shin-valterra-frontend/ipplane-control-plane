@@ -38,7 +38,7 @@ if ($WithGui -or $Installer) {
   if ($Installer) {
     $built = Get-ChildItem app/src-tauri/target/release/bundle/nsis -Filter "*-setup.exe" | Sort-Object LastWriteTime -Descending | Select-Object -First 1
     if (-not $built) { throw "installer was not produced" }
-    $setup = Join-Path $Out ("IppLane-" + $Version + "-windows-x64-setup.exe")
+    $setup = Join-Path (Join-Path (Get-Location).Path $Out) ("IppLane-" + $Version + "-windows-x64-setup.exe")  # absolute: .NET resolves relative paths against its own cwd, not PowerShell's
     Copy-Item $built.FullName $setup -Force
     $h = (Get-FileHash $setup -Algorithm SHA256).Hash.ToLower()
     [IO.File]::WriteAllText("$setup.sha256", "$h  " + (Split-Path $setup -Leaf) + "`n")
@@ -64,7 +64,7 @@ $files = @(Get-ChildItem $root -Recurse -File | Where-Object { $_.Name -ne "SHA2
 $lines = @($files | Get-FileHash -Algorithm SHA256 |
   ForEach-Object { "{0}  {1}" -f $_.Hash.ToLower(), $_.Path.Substring($root.Length + 1).Replace("\", "/") })
 # LF endings so `sha256sum -c` accepts the file
-[IO.File]::WriteAllText((Join-Path $root "SHA256SUMS.txt"), (($lines -join "`n") + "`n"))
+[IO.File]::WriteAllText([IO.Path]::GetFullPath((Join-Path $root "SHA256SUMS.txt")), (($lines -join "`n") + "`n"))
 $zip = Join-Path $Out "$name.zip"
 if (Test-Path $zip) { Remove-Item -Force $zip }
 Compress-Archive -Path $dir -DestinationPath $zip

@@ -722,19 +722,29 @@ fn load(o: &Opts) -> Result<(FleetConfig, FleetPlan), String> {
     }
     .map_err(|e| e.to_string())?;
     if o.partial {
-        announce_partial(&mut plan);
+        announce_partial(&mut plan, o.cmd == "run");
     }
     Ok((cfg, plan))
 }
 
 /// Partial mode: accounts with a problem are left out of the run (EXCLUDED), each one listed.
-fn announce_partial(plan: &mut FleetPlan) {
+fn announce_partial(plan: &mut FleetPlan, to_stderr: bool) {
+    // `run` keeps stdout for the engine protocol (first line `ipplane: running`)
+    let say = |m: String| {
+        if to_stderr {
+            eprintln!("{m}");
+        } else {
+            println!("{m}");
+        }
+    };
     let before: Vec<_> = plan.issues();
     let n = plan.exclude_unsafe();
     if n > 0 {
-        println!("PARTIAL: {n} tài khoản bị loại khỏi lượt chạy (EXCLUDED):");
+        say(format!(
+            "PARTIAL: {n} tài khoản bị loại khỏi lượt chạy (EXCLUDED):"
+        ));
         for (id, why) in before {
-            println!("  EXCLUDED {}: {why}", id.0);
+            say(format!("  EXCLUDED {}: {why}", id.0));
         }
     }
 }

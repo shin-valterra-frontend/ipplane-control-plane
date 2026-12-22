@@ -50,9 +50,20 @@ impl Engine {
             }
         });
         let mut me = Self { child, stdin, rx };
-        match me.rx.recv_timeout(Duration::from_secs(15)) {
-            Ok(l) if l.starts_with("ipplane: running") => Ok(me),
-            Ok(l) => Err(format!("đầu ra lạ khi khởi động: {l}")),
+        // Informational lines (e.g. "PARTIAL: …", "EXCLUDED …") may precede the ready line: they
+        // are not errors. Only the ready line starts the engine.
+        let deadline = std::time::Instant::now() + Duration::from_secs(15);
+        let mut seen: Vec<String> = Vec::new();
+        let first = loop {
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            match me.rx.recv_timeout(left) {
+                Ok(l) if l.starts_with("ipplane: running") => break Ok(l),
+                Ok(l) => seen.push(l),
+                Err(e) => break Err(e),
+            }
+        };
+        match first {
+            Ok(_) => Ok(me),
             Err(_) => {
                 let mut err = String::new();
                 if let Some(mut s) = me.child.stderr.take() {
@@ -60,7 +71,8 @@ impl Engine {
                 }
                 let _ = me.child.kill();
                 Err(format!(
-                    "ipplane run không khởi động (chạy bằng quyền Administrator?): {}",
+                    "ipplane run không khởi động (chạy bằng quyền Administrator?): {} {}",
+                    seen.join(" | "),
                     err.trim()
                 ))
             }
