@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Build and package the macOS release: dist/ipplane-<version>-macos-<arch>.tar.gz (+ SHA256SUMS).
-# Usage: bash scripts/package.sh [version]        WITH_GUI=1 adds ipplane-gui (Tauri, unverified on real Macs)
+# Usage: bash scripts/package.sh [version]        WITH_GUI=1 adds ipplane-gui; WITH_INSTALLER=1 also builds IppLane.app + .dmg (unsigned, unverified on real Macs)
 set -euo pipefail
 cd "$(dirname "$0")/.."
 VERSION="${1:-0.1.0}"
@@ -18,7 +18,14 @@ cp docs/accounts.yaml "$DIR/docs/accounts.yaml"
 cp docs/RUNBOOK.md docs/RUNBOOK-macos.md docs/wfp-safety.md docs/USER_GUIDE.md docs/proxy-pool.example.yaml "$DIR/docs/"
 echo "$VERSION" > "$DIR/VERSION"
 
-if [ "${WITH_GUI:-0}" = "1" ]; then
+if [ "${WITH_INSTALLER:-0}" = "1" ]; then
+  (cd app && npm ci && npm run tauri -- build --config src-tauri/tauri.installer.macos.conf.json)
+  cp app/src-tauri/target/release/ipplane-app "$DIR/ipplane-gui"
+  mkdir -p dist
+  cp app/src-tauri/target/release/bundle/dmg/*.dmg "dist/IppLane-${VERSION}-macos-${ARCH}.dmg" 2>/dev/null || echo "note: no .dmg produced"
+  cp -R app/src-tauri/target/release/bundle/macos/*.app "dist/" 2>/dev/null || true
+  cp scripts/macos/IppLane-Admin.command "$DIR/" && chmod +x "$DIR/IppLane-Admin.command"
+elif [ "${WITH_GUI:-0}" = "1" ]; then
   (cd app && npm ci && npm run tauri -- build --no-bundle)
   cp app/src-tauri/target/release/ipplane-app "$DIR/ipplane-gui"
 fi

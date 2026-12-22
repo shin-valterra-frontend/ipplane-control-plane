@@ -128,6 +128,7 @@ export class MockApi implements FleetApi {
   async getWindowState(): Promise<WindowState> { return { ...this.window }; }
   async setViewMode(mode: ViewMode): Promise<void> { this.windowCalls.push(`setViewMode:${mode}`); this.window.viewMode = mode; }
   async setAlwaysOnTop(on: boolean): Promise<void> { this.windowCalls.push(`setAlwaysOnTop:${on}`); this.window.alwaysOnTop = on; }
+  async setTrayOnMinimize(on: boolean): Promise<void> { this.windowCalls.push(`setTrayOnMinimize:${on}`); this.window.trayOnMinimize = on; }
   async minimizeWindow(): Promise<void> { this.windowCalls.push("minimize"); }
   async closeWindow(): Promise<void> { this.windowCalls.push("close"); }
 

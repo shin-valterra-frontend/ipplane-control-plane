@@ -18,7 +18,8 @@ export function CompactCard({ snapshot: s, pinned, onToggleFleet, onRestore, onP
     <span className="dot" style={{ background: ok ? color : "var(--danger)" }} />
   );
   return (
-    <section aria-label={vi.compactCard} style={{ display: "flex", flexDirection: "column", gap: 10, height: "100%" }}>
+    <section aria-label={vi.compactCard} data-layout="balanced"
+      style={{ display: "flex", flexDirection: "column", justifyContent: "space-between", height: "100%", padding: "2px 2px 4px" }}>
       <div data-tauri-drag-region style={{ display: "flex", alignItems: "center", gap: 8 }}>
         <div style={{ width: 20, height: 20, borderRadius: 5, background: "var(--cyan)", display: "grid", placeItems: "center" }}>
           <Shield size={12} color="#04121c" />
@@ -30,10 +31,10 @@ export function CompactCard({ snapshot: s, pinned, onToggleFleet, onRestore, onP
         <button className="icon-btn" aria-label={vi.close} onClick={onClose}><X size={13} /></button>
       </div>
       <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
-        <span className="pill mono">{dot(s?.badges.wfpActive, "var(--healthy)")}{s?.badges.backend ?? "WFP"} ACTIVE</span>
-        <span className="pill mono">{dot(s?.badges.tailscaleV6, "var(--tailscale)")}TAILSCALE v6</span>
+        <span className="pill mono" style={{ padding: "0 10px" }}>{dot(s?.badges.wfpActive, "var(--healthy)")}{s?.badges.backend ?? "WFP"} ACTIVE</span>
+        <span className="pill mono" style={{ padding: "0 10px" }}>{dot(s?.badges.tailscaleV6, "var(--tailscale)")}TAILSCALE v6</span>
       </div>
-      <div style={{ display: "flex", gap: 24, alignItems: "flex-end" }}>
+      <div style={{ display: "flex", gap: 24, alignItems: "flex-end", padding: "0 4px" }}>
         <div>
           <div className="mono" style={{ fontSize: 28, fontWeight: 700, lineHeight: 1 }}>{s?.activeSessions ?? "—"}</div>
           <div className="label">{vi.activeSessions}</div>
@@ -43,7 +44,7 @@ export function CompactCard({ snapshot: s, pinned, onToggleFleet, onRestore, onP
           <div className="label">{vi.quarantined}</div>
         </div>
       </div>
-      <div style={{ display: "flex", alignItems: "center", gap: 12, marginTop: "auto" }}>
+      <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
         <button role="switch" aria-checked={s?.fleetOn ?? false} aria-label={vi.fleetToggle} disabled={!s}
           onClick={() => s && onToggleFleet(!s.fleetOn)}
           style={{ width: 56, height: 28, borderRadius: 999, border: "1px solid var(--border-strong)", padding: 2,

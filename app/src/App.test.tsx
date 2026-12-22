@@ -169,4 +169,67 @@ describe("App", () => {
     render(<App api={api} onClose={() => {}} />);
     await screen.findByRole("region", { name: "Thẻ thu gọn" });
   });
+
+  it("MUSE title is never cut with an ellipsis", async () => {
+    const { container } = await open();
+    const title = screen.getByText(/MUSE A\.I\. ENGINE/);
+    expect(title.textContent).toBe("MUSE A.I. ENGINE — ĐỘI 100 TÀI KHOẢN");
+    const st = (title as HTMLElement).style;
+    expect(st.textOverflow).not.toBe("ellipsis");
+    expect(st.whiteSpace).not.toBe("nowrap");
+    expect(container).toBeTruthy();
+  });
+
+  it("the missing-GeoIP notice is a muted info line with an action, not an error", async () => {
+    const api = new MockApi();
+    api.override = (s) => { s.geoDb = "missing"; };
+    render(<App api={api} onClose={() => {}} />);
+    await screen.findByText("Facebook");
+    fireEvent.click(screen.getByRole("button", { name: /Xem tài khoản Facebook/ }));
+    const note = screen.getByRole("note");
+    expect(note.textContent).toMatch(/Chưa có DB GeoIP/);
+    expect(note.getAttribute("data-tone")).toBe("info");
+    fireEvent.click(within(note).getByRole("button", { name: "Cách thêm DB GeoIP" }));
+    expect(screen.getByRole("dialog", { name: /Hướng dẫn/ })).toBeTruthy();
+  });
+
+  it("the tray-on-minimize option is a toggle in the settings dialog and is saved", async () => {
+    const { api } = await open();
+    fireEvent.click(screen.getByRole("button", { name: "Hướng dẫn sử dụng" }));
+    const dlg = screen.getByRole("dialog", { name: /Hướng dẫn/ });
+    const sw = within(dlg).getByRole("switch", { name: /khay hệ thống/ });
+    expect(sw.getAttribute("aria-checked")).toBe("false");
+    fireEvent.click(sw);
+    await vi_waitFor(() => expect(api.windowCalls).toContain("setTrayOnMinimize:true"));
+    expect(within(dlg).getByRole("switch", { name: /khay hệ thống/ }).getAttribute("aria-checked")).toBe("true");
+  });
+
+  it("the remembered tray option is shown on start", async () => {
+    const api = new MockApi();
+    api.window = { x: null, y: null, viewMode: "full", alwaysOnTop: false, trayOnMinimize: true };
+    render(<App api={api} onClose={() => {}} />);
+    await screen.findByText("Facebook");
+    fireEvent.click(screen.getByRole("button", { name: "Hướng dẫn sử dụng" }));
+    const sw = within(screen.getByRole("dialog", { name: /Hướng dẫn/ })).getByRole("switch", { name: /khay hệ thống/ });
+    expect(sw.getAttribute("aria-checked")).toBe("true");
+  });
+
+  it("compact pills keep their full text and do not clip", async () => {
+    await open();
+    fireEvent.click(screen.getByRole("button", { name: "Thu gọn 14%" }));
+    const card = await screen.findByRole("region", { name: "Thẻ thu gọn" });
+    for (const t of ["WFP ACTIVE", "TAILSCALE v6"]) {
+      const pill = within(card).getByText(t).closest(".pill") as HTMLElement;
+      expect(pill.style.overflow).not.toBe("hidden");
+      expect(pill.className).toContain("pill");
+    }
+    expect(card.getAttribute("data-layout")).toBe("balanced");
+  });
+
+  it("group names are consistent and long ones cannot push the row wider", async () => {
+    await open();
+    const row = screen.getByText("Facebook");
+    expect((row as HTMLElement).style.textOverflow).toBe("ellipsis");
+    expect(row.getAttribute("title")).toBe("Facebook");
+  });
 });

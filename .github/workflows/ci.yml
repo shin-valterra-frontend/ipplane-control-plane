@@ -42,11 +42,29 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
-      - run: powershell -NoProfile -File scripts/package.ps1 -WithGui
+      - run: powershell -NoProfile -File scripts/package.ps1 -WithGui -Installer
+      - name: Silent install, check files, uninstall (runner is Administrator)
+        shell: pwsh
+        run: |
+          $setup = (Get-ChildItem dist -Filter "*-setup.exe" | Select-Object -First 1).FullName
+          Start-Process $setup -ArgumentList '/S' -Wait
+          $d = Join-Path $env:ProgramFiles "IppLane"
+          Get-ChildItem $d -Recurse | Select-Object -First 40 FullName
+          foreach ($f in 'ipplane-app.exe','ipplane.exe','ipplane-diag.exe','defaults\policy.toml','defaults\presets.toml','defaults\docs\accounts.yaml','docs\USER_GUIDE.md') {
+            if (-not (Test-Path (Join-Path $d $f))) { throw "installer did not install $f" }
+          }
+          & "$d\ipplane.exe" validate --root "$d\defaults"
+          if ($LASTEXITCODE -notin 0,2,3) { throw "installed ipplane.exe validate failed ($LASTEXITCODE)" }
+          Start-Process (Join-Path $d "uninstall.exe") -ArgumentList '/S' -Wait
+          Start-Sleep -Seconds 3
+          if (Test-Path (Join-Path $d "ipplane-app.exe")) { throw "uninstall left the app behind" }
       - uses: actions/upload-artifact@v4
         with:
           name: ipplane-windows-x64
-          path: dist/*.zip
+          path: |
+            dist/*.zip
+            dist/*-setup.exe
+            dist/*-setup.exe.sha256
   dag-linux:
     runs-on: ubuntu-latest
     steps:
@@ -100,11 +118,13 @@ jobs:
           node-version: "22"
       - run: brew install ripgrep
       - run: cargo test --workspace --no-fail-fast
-      - name: Package (CLI + GUI)
-        run: WITH_GUI=1 bash scripts/package.sh
+      - name: Package (CLI + GUI + .app/.dmg)
+        run: WITH_INSTALLER=1 bash scripts/package.sh
       - uses: actions/upload-artifact@v4
         with:
           name: ipplane-macos-arm64
-          path: dist/*.tar.gz
+          path: |
+            dist/*.tar.gz
+            dist/*.dmg
       - name: pf smoke (real pfctl, root, private anchor, documentation-range IP only)
         run: sudo -E env "PATH=$PATH" "HOME=$HOME" IPPLANE_PF_SMOKE=1 cargo test -p ipplane-platform --test pf_smoke -- --nocapture

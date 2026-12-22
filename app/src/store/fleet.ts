@@ -27,6 +27,7 @@ export interface FleetState {
   lastApplied: PendingAction | null;
   viewMode: ViewMode;
   alwaysOnTop: boolean;
+  trayOnMinimize: boolean;
   editor: EditorState | null;
   load(): Promise<void>;
   loadWindowState(): Promise<void>;
@@ -36,6 +37,7 @@ export interface FleetState {
   rollbackLast(): Promise<void>;
   setViewMode(mode: ViewMode): Promise<void>;
   setAlwaysOnTop(on: boolean): Promise<void>;
+  setTrayOnMinimize(on: boolean): Promise<void>;
   minimize(): Promise<void>;
   probe(id: string): Promise<void>;
   openEditor(account: AccountDetail): void;
@@ -55,6 +57,7 @@ export function createFleetStore(api: FleetApi) {
     lastApplied: null,
     viewMode: "full",
     alwaysOnTop: false,
+    trayOnMinimize: false,
     editor: null,
 
     async load() {
@@ -68,7 +71,7 @@ export function createFleetStore(api: FleetApi) {
     async loadWindowState() {
       try {
         const w = await api.getWindowState();
-        set({ viewMode: w.viewMode, alwaysOnTop: w.alwaysOnTop });
+        set({ viewMode: w.viewMode, alwaysOnTop: w.alwaysOnTop, trayOnMinimize: w.trayOnMinimize });
       } catch (e) {
         set({ error: msg(e) });
       }
@@ -124,6 +127,15 @@ export function createFleetStore(api: FleetApi) {
       try {
         await api.setAlwaysOnTop(on);
         set({ alwaysOnTop: on });
+      } catch (e) {
+        set({ error: msg(e) });
+      }
+    },
+
+    async setTrayOnMinimize(on) {
+      try {
+        await api.setTrayOnMinimize(on);
+        set({ trayOnMinimize: on });
       } catch (e) {
         set({ error: msg(e) });
       }

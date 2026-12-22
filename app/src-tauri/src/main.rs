@@ -7,6 +7,7 @@
 
 mod engine;
 mod mapping;
+mod paths;
 mod probe;
 mod window_state;
 
@@ -71,8 +72,29 @@ fn exe_dir() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("."))
 }
 
+/// Folders that may hold the installed `defaults/` directory.
+fn resource_dirs() -> Vec<PathBuf> {
+    let exe = exe_dir();
+    vec![exe.join("../Resources"), exe]
+}
+
+/// The config folder: `IPPLANE_ROOT`, else the exe folder (portable zip), else the per-machine
+/// data folder seeded once from the installer's `defaults/` (never overwritten on upgrade).
 fn root() -> PathBuf {
-    std::env::var_os("IPPLANE_ROOT").map_or_else(exe_dir, PathBuf::from)
+    static ROOT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    ROOT.get_or_init(|| {
+        let c = paths::resolve_root(
+            std::env::var_os("IPPLANE_ROOT").map(PathBuf::from),
+            &exe_dir(),
+            &resource_dirs(),
+            paths::default_data_dir(),
+        );
+        if let Some(defaults) = &c.seed_from {
+            let _ = paths::seed_missing(defaults, &c.root);
+        }
+        c.root
+    })
+    .clone()
 }
 
 /// `ipplane.exe` on Windows, `ipplane` elsewhere.
@@ -83,7 +105,29 @@ fn tool(name: &str) -> PathBuf {
         name.to_owned()
     };
     let dir = std::env::var_os("IPPLANE_BIN").map_or_else(exe_dir, PathBuf::from);
-    dir.join(name)
+    let direct = dir.join(&name);
+    let found = if direct.exists() {
+        direct
+    } else {
+        let bundled = dir.join("../Resources").join(&name); // macOS .app layout
+        if bundled.exists() {
+            bundled
+        } else {
+            direct
+        }
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if let Ok(m) = std::fs::metadata(&found) {
+            let mut p = m.permissions();
+            if p.mode() & 0o111 == 0 {
+                p.set_mode(p.mode() | 0o755);
+                let _ = std::fs::set_permissions(&found, p);
+            }
+        }
+    }
+    found
 }
 
 fn plan() -> Result<FleetPlan, String> {
@@ -671,6 +715,58 @@ fn close_window(window: WebviewWindow) -> Result<(), String> {
     window.close().map_err(|e| e.to_string())
 }
 
+const TRAY_ID: &str = "ipplane";
+
+/// Create or remove the system-tray icon so the preference takes effect immediately.
+fn ensure_tray(app: &tauri::AppHandle, on: bool) -> Result<(), Box<dyn std::error::Error>> {
+    use tauri::menu::{MenuBuilder, MenuItemBuilder};
+    use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+    if !on {
+        let _ = app.remove_tray_by_id(TRAY_ID);
+        return Ok(());
+    }
+    if app.tray_by_id(TRAY_ID).is_some() {
+        return Ok(());
+    }
+    let open = MenuItemBuilder::with_id("open", "Mở IppLane").build(app)?;
+    let quit = MenuItemBuilder::with_id("quit", "Thoát").build(app)?;
+    let menu = MenuBuilder::new(app).items(&[&open, &quit]).build()?;
+    let mut tray = TrayIconBuilder::with_id(TRAY_ID)
+        .menu(&menu)
+        .on_menu_event(|app, ev| match ev.id().as_ref() {
+            "open" => show_window(app),
+            "quit" => app.exit(0),
+            _ => {}
+        })
+        .on_tray_icon_event(|tray, ev| {
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } = ev
+            {
+                show_window(tray.app_handle());
+            }
+        });
+    if let Some(icon) = app.default_window_icon() {
+        tray = tray.icon(icon.clone());
+    }
+    tray.build(app)?;
+    Ok(())
+}
+
+/// Saved straight to `window-state.json`; the tray icon appears or disappears at once.
+#[tauri::command]
+fn set_tray_on_minimize(
+    app: tauri::AppHandle,
+    st: tauri::State<AppState>,
+    on: bool,
+) -> Result<(), String> {
+    st.win.lock().map_err(|e| e.to_string())?.tray_on_minimize = on;
+    persist(&app, &st);
+    ensure_tray(&app, on).map_err(|e| e.to_string())
+}
+
 fn setup_window(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let handle = app.handle().clone();
     let settings = window_state::load(&settings_file(&handle));
@@ -698,34 +794,7 @@ fn setup_window(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> 
             }
         }
     }
-    if settings.tray_on_minimize {
-        use tauri::menu::{MenuBuilder, MenuItemBuilder};
-        use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-        let open = MenuItemBuilder::with_id("open", "Mở IppLane").build(app)?;
-        let quit = MenuItemBuilder::with_id("quit", "Thoát").build(app)?;
-        let menu = MenuBuilder::new(app).items(&[&open, &quit]).build()?;
-        let mut tray = TrayIconBuilder::new()
-            .menu(&menu)
-            .on_menu_event(|app, ev| match ev.id().as_ref() {
-                "open" => show_window(app),
-                "quit" => app.exit(0),
-                _ => {}
-            })
-            .on_tray_icon_event(|tray, ev| {
-                if let TrayIconEvent::Click {
-                    button: MouseButton::Left,
-                    button_state: MouseButtonState::Up,
-                    ..
-                } = ev
-                {
-                    show_window(tray.app_handle());
-                }
-            });
-        if let Some(icon) = app.default_window_icon() {
-            tray = tray.icon(icon.clone());
-        }
-        tray.build(app)?;
-    }
+    ensure_tray(&handle, settings.tray_on_minimize)?;
     Ok(())
 }
 
@@ -776,6 +845,7 @@ fn main() {
             set_always_on_top_pref,
             minimize_window,
             close_window,
+            set_tray_on_minimize,
         ])
         .run(tauri::generate_context!())
         .expect("error while running IppLane app");

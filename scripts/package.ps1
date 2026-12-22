@@ -1,6 +1,6 @@
 # Build the release and package it: ipplane-<version>-windows-x64.zip (+ SHA256SUMS).
-# Usage: powershell -File scripts/package.ps1 [-Version 0.1.0] [-Out dist] [-WithGui]
-param([string]$Version = "0.1.0", [string]$Out = "dist", [switch]$WithGui)
+# Usage: powershell -File scripts/package.ps1 [-Version 0.1.0] [-Out dist] [-WithGui] [-Installer]
+param([string]$Version = "0.1.0", [string]$Out = "dist", [switch]$WithGui, [switch]$Installer)
 $ErrorActionPreference = "Stop"
 Set-Location (Split-Path -Parent $PSScriptRoot)
 
@@ -16,14 +16,30 @@ Copy-Item policy.toml, presets.toml $dir
 Copy-Item docs/accounts.yaml (Join-Path $dir "docs/accounts.yaml")
 Copy-Item docs/RUNBOOK.md, docs/wfp-safety.md, docs/USER_GUIDE.md, docs/proxy-pool.example.yaml (Join-Path $dir "docs")
 Set-Content (Join-Path $dir "VERSION") $Version
-if ($WithGui) {
+$setup = $null
+if ($WithGui -or $Installer) {
   Push-Location app
   npm ci
   if ($LASTEXITCODE -ne 0) { throw "npm ci failed" }
-  npm run tauri -- build --no-bundle
+  if ($Installer) {
+    # NSIS 1-click installer: installs ipplane.exe, ipplane-diag.exe, defaults and docs; the GUI
+    # asks for Administrator on launch. Operator data lives in %ProgramData%\IppLane, not here.
+    npm run tauri -- build --config src-tauri/tauri.installer.conf.json
+  } else {
+    npm run tauri -- build --no-bundle
+  }
   if ($LASTEXITCODE -ne 0) { throw "GUI build failed" }
   Pop-Location
   Copy-Item app/src-tauri/target/release/ipplane-app.exe (Join-Path $dir "ipplane-gui.exe")
+  if ($Installer) {
+    $built = Get-ChildItem app/src-tauri/target/release/bundle/nsis -Filter "*-setup.exe" | Select-Object -First 1
+    if (-not $built) { throw "installer was not produced" }
+    $setup = Join-Path $Out ("IppLane-" + $Version + "-windows-x64-setup.exe")
+    Copy-Item $built.FullName $setup -Force
+    $h = (Get-FileHash $setup -Algorithm SHA256).Hash.ToLower()
+    [IO.File]::WriteAllText("$setup.sha256", "$h  " + (Split-Path $setup -Leaf) + "`n")
+    Write-Host "installer: $setup"
+  }
 }
 
 # Self-test the packaged binary on a clean config (IP-literal proxies, nothing touches the network).

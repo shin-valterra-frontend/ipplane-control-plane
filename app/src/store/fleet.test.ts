@@ -86,6 +86,15 @@ describe("fleet store", () => {
     expect(ctx.store.getState().alwaysOnTop).toBe(true);
   });
 
+  it("tray preference is saved through the window layer and mirrored in state", async () => {
+    await ctx.store.getState().setTrayOnMinimize(true);
+    expect(ctx.api.windowCalls).toContain("setTrayOnMinimize:true");
+    expect(ctx.store.getState().trayOnMinimize).toBe(true);
+    ctx.api.window = { x: null, y: null, viewMode: "full", alwaysOnTop: false, trayOnMinimize: false };
+    await ctx.store.getState().loadWindowState();
+    expect(ctx.store.getState().trayOnMinimize).toBe(false);
+  });
+
   it("minimize and pin go to the window layer", async () => {
     await ctx.store.getState().minimize();
     await ctx.store.getState().setAlwaysOnTop(true);

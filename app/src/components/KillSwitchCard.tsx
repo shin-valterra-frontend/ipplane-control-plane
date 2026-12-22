@@ -28,11 +28,11 @@ export function KillSwitchCard({ k, healthPct, onCleanup, onDiags }: Props) {
         </div>
         <div style={{ height: 28, borderTop: "1px solid var(--border-sub)", background: "var(--sub-row-bg)",
           display: "flex", alignItems: "center", justifyContent: "space-between", padding: "0 14px" }}>
-          <span className="label mono">{vi.systemHealth}: {healthPct}%</span>
+          <span className="label mono" style={{ color: "var(--text-2)" }}>{vi.systemHealth}: {healthPct}%</span>
           <button className="label" onClick={onCleanup}
             style={{ background: "none", border: 0, color: "var(--warning)" }}>{vi.wfpCleanup}</button>
           <button className="label" onClick={onDiags}
-            style={{ background: "none", border: 0 }}>{vi.diags}</button>
+            style={{ background: "none", border: 0, color: "var(--text-2)" }}>{vi.diags}</button>
         </div>
       </div>
     </section>
