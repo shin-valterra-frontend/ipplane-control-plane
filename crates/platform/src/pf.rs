@@ -196,6 +196,22 @@ impl Runner for SysRunner {
     }
 }
 
+/// A line of `pfctl -s rules` that is a rule, not a notice such as "No ALTQ support in kernel".
+fn is_rule(line: &str) -> bool {
+    const KEYWORDS: [&str; 9] = [
+        "pass",
+        "block",
+        "match",
+        "anchor",
+        "scrub",
+        "antispoof",
+        "nat",
+        "rdr",
+        "no ",
+    ];
+    KEYWORDS.iter().any(|k| line.starts_with(k))
+}
+
 /// `Token : 123` line printed by `pfctl -E`.
 fn parse_token(out: &str) -> Option<String> {
     out.lines()
@@ -261,7 +277,7 @@ impl<R: Runner> PfEngine<R> {
         Ok(out
             .lines()
             .map(str::trim)
-            .filter(|l| !l.is_empty())
+            .filter(|l| is_rule(l))
             .map(str::to_owned)
             .collect())
     }
@@ -520,6 +536,24 @@ mod tests {
         *f.fail_flush.lock() = true;
         assert!(matches!(e.remove_all(), Err(PfError::Pfctl(_))));
         assert!(!calls(&f).iter().any(|a| a[0] == "-X"));
+    }
+
+    #[test]
+    fn list_ignores_pfctl_notices_that_are_not_rules() {
+        let f = Fake::default();
+        *f.list_out.lock() =
+            "No ALTQ support in kernel\nALTQ related functions disabled\npass out quick inet from any to 100.64.0.0/10 flags S/SA keep state\nblock drop out quick inet proto tcp from any to 203.0.113.9 port = 1080\n".into();
+        let e = PfEngine::new(f, ANCHOR);
+        let rules = e.list().unwrap();
+        assert_eq!(rules.len(), 2, "{rules:?}");
+        assert!(rules
+            .iter()
+            .all(|r| r.starts_with("pass") || r.starts_with("block")));
+        *e.runner.list_out.lock() = "No ALTQ support in kernel\n".into();
+        assert!(
+            e.list().unwrap().is_empty(),
+            "only a notice means an empty anchor"
+        );
     }
 
     #[test]
