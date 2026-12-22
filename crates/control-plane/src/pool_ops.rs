@@ -236,11 +236,12 @@ pub fn plan(
     root: &Path,
     accounts_file: &Path,
     alive: &HashMap<String, u32>,
+    lab: bool,
 ) -> Result<MatchPlan, String> {
     let accounts =
         load_accounts(accounts_file).map_err(|e| format!("{}: {e}", accounts_file.display()))?;
     let proxies = load_manifest(root)?;
-    let rows = plan_match(&accounts, &proxies, alive, &load_sticky(root), &has_ip);
+    let rows = plan_match(&accounts, &proxies, alive, &load_sticky(root), &has_ip, lab);
     let lines =
         rows.into_iter()
             .map(|row| {
@@ -479,12 +480,18 @@ pub fn preflight_json(
     accounts_file: Option<&Path>,
     resolve: &dyn Fn(&str, u16) -> Option<IpAddr>,
     partial: bool,
+    lab: bool,
 ) -> Result<serde_json::Value, String> {
     use crate::cli::load_fleet_config_from;
     use crate::fleet::{FleetPlan, PlanState};
     use crate::geo::{CityDb, GeoDb};
     let cfg = load_fleet_config_from(root, accounts_file, resolve)?;
-    let mut plan = FleetPlan::build(&cfg).map_err(|e| e.to_string())?;
+    let mut plan = if lab {
+        FleetPlan::build_lab(&cfg)
+    } else {
+        FleetPlan::build(&cfg)
+    }
+    .map_err(|e| e.to_string())?;
     let blocking_before: Vec<(String, String)> =
         plan.issues().into_iter().map(|(a, m)| (a.0, m)).collect();
     if partial {
@@ -600,7 +607,7 @@ mod tests {
         .unwrap();
         let man = load_manifest(d.path()).unwrap();
         let alive: HashMap<String, u32> = man.iter().map(|p| (p.id.clone(), 10)).collect();
-        let (_, proxies, lines) = plan(d.path(), &f, &alive).unwrap();
+        let (_, proxies, lines) = plan(d.path(), &f, &alive, false).unwrap();
         // preview never touches the file and never prints the password
         assert_eq!(std::fs::read_to_string(&f).unwrap(), ACC);
         assert!(lines
@@ -625,7 +632,7 @@ mod tests {
         let audit = std::fs::read_to_string(d.path().join(AUDIT)).unwrap();
         assert!(audit.contains("pool.match.apply") && !audit.contains("secret"));
         // a second plan keeps the live sticky bindings and changes nothing
-        let (_, _, again) = plan(d.path(), &f, &alive).unwrap();
+        let (_, _, again) = plan(d.path(), &f, &alive, false).unwrap();
         assert!(again
             .iter()
             .filter(|l| l.row.account.starts_with("us"))
@@ -649,12 +656,12 @@ mod tests {
         .unwrap();
         let man = load_manifest(d.path()).unwrap();
         let alive: HashMap<String, u32> = man.iter().map(|p| (p.id.clone(), 10)).collect();
-        let (_, px, lines) = plan(d.path(), &f, &alive).unwrap();
+        let (_, px, lines) = plan(d.path(), &f, &alive, false).unwrap();
         apply(d.path(), &f, &lines, &px, false).unwrap();
         let bound = load_sticky(d.path())["us1"].clone();
         let mut alive2 = alive.clone();
         alive2.remove(&bound);
-        let (_, px, lines) = plan(d.path(), &f, &alive2).unwrap();
+        let (_, px, lines) = plan(d.path(), &f, &alive2, false).unwrap();
         assert!(matches!(
             lines
                 .iter()
@@ -725,7 +732,7 @@ mod tests {
             "accounts:\n  - {id: ok, region: Us, locked_region: false, asn: 1, proxy_url: \"socks5://203.0.113.1:1\"}\n  - {id: bad, region: Ca, locked_region: false, asn: 1, proxy_url: \"socks5://h.example:1\"}\n  - {id: acc_uk_demo, region: Uk, locked_region: true, asn: 1, proxy_url: \"socks5://u.example:1\", sample: true}\n",
         )
         .unwrap();
-        let v = preflight_json(d.path(), None, &|_, _| None, false).unwrap();
+        let v = preflight_json(d.path(), None, &|_, _| None, false, false).unwrap();
         assert_eq!(v["canRun"], false);
         assert_eq!(
             v["accounts"],
@@ -733,7 +740,7 @@ mod tests {
         );
         assert_eq!(v["blocking"][0]["account"], "bad");
         assert_eq!(v["geoip"]["status"], "missing");
-        let p = preflight_json(d.path(), None, &|_, _| None, true).unwrap();
+        let p = preflight_json(d.path(), None, &|_, _| None, true, false).unwrap();
         assert_eq!(p["canRun"], true);
         assert_eq!(p["accounts"]["excluded"], 1);
         assert_eq!(

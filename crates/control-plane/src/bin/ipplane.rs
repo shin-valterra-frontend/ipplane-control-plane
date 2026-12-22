@@ -17,7 +17,7 @@ use std::path::PathBuf;
 use ipplane_control_plane::cli::{load_fleet_config_from, system_resolver};
 use ipplane_control_plane::fleet::{FleetConfig, FleetPlan};
 
-const USAGE: &str = "usage: ipplane <validate|plan|run|cleanup|pool list|pool validate|pool add|pool sync|pool import|pool match|accounts sample|preflight> [--root DIR] [--ttl-ms N] [--journal FILE] [--allow-issues] [--force] [--headless] [--accounts-file FILE] [--resolve-dns] [--partial] [pool add --id ID --country CC [--subdivision CC-XX] [--city C] [--asn N] [--cidr C].. [--proxy URL [--resolved-ip IP]].. | pool sync --preset FILE] [--yes] [pool import --file F [--region R] [--scheme S] [--allow-private] [--check] | pool match --dry-run|--apply [--rematch] [--check] | --rollback] [preflight [--json]] [accounts sample --count N --out FILE]";
+const USAGE: &str = "usage: ipplane <validate|plan|run|cleanup|pool list|pool validate|pool add|pool sync|pool import|pool match|accounts sample|preflight> [--root DIR] [--ttl-ms N] [--journal FILE] [--allow-issues] [--force] [--headless] [--accounts-file FILE] [--resolve-dns] [--partial] [--lab] [pool add --id ID --country CC [--subdivision CC-XX] [--city C] [--asn N] [--cidr C].. [--proxy URL [--resolved-ip IP]].. | pool sync --preset FILE] [--yes] [pool import --file F [--region R] [--scheme S] [--allow-private] [--check] | pool match --dry-run|--apply [--rematch] [--check] | --rollback] [preflight [--json]] [accounts sample --count N --out FILE]";
 
 #[derive(Debug, PartialEq, Eq)]
 struct Opts {
@@ -31,6 +31,7 @@ struct Opts {
     accounts_file: Option<PathBuf>,
     resolve_dns: bool,
     partial: bool,
+    lab: bool,
     sub: Option<String>,
     pool: PoolArgs,
     count: Option<usize>,
@@ -146,6 +147,7 @@ fn parse_opts(args: &[String]) -> Result<Opts, String> {
         accounts_file: None,
         resolve_dns: false,
         partial: false,
+        lab: false,
         sub,
         pool: PoolArgs::default(),
         count: None,
@@ -166,6 +168,7 @@ fn parse_opts(args: &[String]) -> Result<Opts, String> {
             }
             "--allow-issues" => o.allow_issues = true,
             "--partial" => o.partial = true,
+            "--lab" => o.lab = true,
             "--force" => o.force = true,
             "--headless" => o.headless = true,
             "--accounts-file" => {
@@ -365,7 +368,7 @@ fn pool_match_cmd(o: &Opts) -> i32 {
         }
     }
     let alive = ops::load_health(&o.root);
-    let (_, proxies, lines) = match ops::plan(&o.root, &file, &alive) {
+    let (_, proxies, lines) = match ops::plan(&o.root, &file, &alive, o.lab) {
         Ok(v) => v,
         Err(e) => {
             eprintln!("ipplane: {e}");
@@ -444,6 +447,7 @@ fn preflight_cmd(o: &Opts) -> i32 {
         o.accounts_file.as_deref(),
         &resolver(o),
         o.partial,
+        o.lab,
     ) {
         Ok(v) => v,
         Err(e) => {
@@ -711,7 +715,12 @@ fn pool_exit(issues: &[ipplane_domain::geo_pools::PoolIssue], strict: bool, bann
 
 fn load(o: &Opts) -> Result<(FleetConfig, FleetPlan), String> {
     let cfg = load_fleet_config_from(&o.root, o.accounts_file.as_deref(), &resolver(o))?;
-    let mut plan = FleetPlan::build(&cfg).map_err(|e| e.to_string())?;
+    let mut plan = if o.lab {
+        FleetPlan::build_lab(&cfg)
+    } else {
+        FleetPlan::build(&cfg)
+    }
+    .map_err(|e| e.to_string())?;
     if o.partial {
         announce_partial(&mut plan);
     }
@@ -829,16 +838,22 @@ fn run_fleet<B: ipplane_control_plane::fleet::FleetBackend>(
     };
     // `reload-account <id>` re-reads the files under --root, so an edit saved by the GUI can be
     // applied to one running account without a restart.
-    let (root, accounts_file, dns, partial) = (
+    let (root, accounts_file, dns, partial, lab) = (
         o.root.clone(),
         o.accounts_file.clone(),
         o.resolve_dns,
         o.partial,
+        o.lab,
     );
     fleet.set_reloader(Box::new(move || {
         let r = resolver_for(dns, &root);
         let cfg = load_fleet_config_from(&root, accounts_file.as_deref(), &r)?;
-        let mut plan = FleetPlan::build(&cfg).map_err(|e| e.to_string())?;
+        let mut plan = if lab {
+            FleetPlan::build_lab(&cfg)
+        } else {
+            FleetPlan::build(&cfg)
+        }
+        .map_err(|e| e.to_string())?;
         if partial {
             plan.exclude_unsafe();
         }

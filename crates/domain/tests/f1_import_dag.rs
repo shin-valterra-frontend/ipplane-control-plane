@@ -119,6 +119,7 @@ fn rs_tree_matches_f1() {
         // Step 3: fleet layer.
         "control-plane/src/fleet.rs",
         "control-plane/src/accounts_edit.rs",
+        "control-plane/src/autoon.rs",
         "control-plane/src/geo.rs",
         "control-plane/src/geo_probe.rs",
         "control-plane/src/harvest.rs",

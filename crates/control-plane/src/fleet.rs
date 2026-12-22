@@ -133,6 +133,8 @@ pub struct FleetPlan {
     pub entries: Vec<AccountPlan>,
     pub bypass: BypassSet,
     pub policy: Policy,
+    /// Lab mode (sample accounts run, with public proxies).
+    pub lab: bool,
 }
 
 impl FleetPlan {
@@ -142,6 +144,19 @@ impl FleetPlan {
     /// # Errors
     /// [`FleetError`] when the presets/policy are invalid or an account resolves to a forbidden profile.
     pub fn build(cfg: &FleetConfig) -> Result<Self, FleetError> {
+        Self::build_mode(cfg, false)
+    }
+
+    /// Lab mode: `sample: true` accounts run like real ones (with free public proxies); they
+    /// are marked `lab` in the details and never stop being clearly labelled.
+    ///
+    /// # Errors
+    /// Same as [`FleetPlan::build`].
+    pub fn build_lab(cfg: &FleetConfig) -> Result<Self, FleetError> {
+        Self::build_mode(cfg, true)
+    }
+
+    fn build_mode(cfg: &FleetConfig, lab: bool) -> Result<Self, FleetError> {
         cfg.presets.validate()?;
         let mut seen = std::collections::HashSet::new();
         for a in &cfg.accounts {
@@ -206,7 +221,7 @@ impl FleetPlan {
             }
         }
         for e in &mut entries {
-            if e.account.sample {
+            if e.account.sample && !lab {
                 e.state = PlanState::Sample;
                 e.issues.clear(); // templates are never an error
             } else if e.account.exclude {
@@ -217,6 +232,7 @@ impl FleetPlan {
             entries,
             bypass,
             policy: cfg.policy.clone(),
+            lab,
         })
     }
 
@@ -960,6 +976,7 @@ impl<B: FleetBackend> Fleet<B> {
                     lane_blocked: st.blocked,
                     locked: e.locked,
                     plan_state: match e.state {
+                        PlanState::Active if self.plan.lab && e.account.sample => "lab",
                         PlanState::Active => "active",
                         PlanState::Excluded(_) => "excluded",
                         PlanState::Sample => "sample",

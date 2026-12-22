@@ -523,7 +523,10 @@ mod tests {
 
     /// Fake upstream: SOCKS5 (optionally with user/pass) or HTTP CONNECT; records what it was
     /// asked for, then echoes everything it receives.
-    fn upstream_server(kind: &'static str, auth: bool) -> (u16, Arc<Mutex<Vec<String>>>) {
+    pub(super) fn upstream_server(
+        kind: &'static str,
+        auth: bool,
+    ) -> (u16, Arc<Mutex<Vec<String>>>) {
         let l = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = l.local_addr().unwrap().port();
         let log = Arc::new(Mutex::new(Vec::new()));
@@ -759,5 +762,16 @@ mod tests {
         let head = seen.lock().unwrap().clone();
         assert!(head.starts_with("GET /a?b=1 HTTP/1.1"), "{head}");
         assert!(!head.to_ascii_lowercase().contains("proxy-connection"));
+    }
+}
+
+/// Test helpers shared with other modules' tests.
+#[cfg(test)]
+pub(crate) mod tests_support {
+    use std::sync::{Arc, Mutex};
+
+    /// A fake no-auth SOCKS5 proxy on loopback: logs `connect host:port`, then echoes.
+    pub fn upstream_socks() -> (u16, Arc<Mutex<Vec<String>>>) {
+        super::tests::upstream_server("socks5", false)
     }
 }

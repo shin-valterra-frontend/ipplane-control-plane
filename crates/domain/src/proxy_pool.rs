@@ -293,6 +293,7 @@ pub fn plan_match(
     alive: &HashMap<String, u32>,
     sticky: &HashMap<String, String>,
     has_ip: &dyn Fn(&Account) -> bool,
+    lab: bool,
 ) -> Vec<MatchRow> {
     let mut taken: HashSet<String> = HashSet::new();
     // proxies already bound to a live sticky account, or whose IP an account already uses
@@ -314,6 +315,12 @@ pub fn plan_match(
             region: region.clone(),
             action,
         };
+        if a.sample && !lab {
+            rows.push(row(MatchAction::Skip(
+                "mẫu (chỉ chạy ở chế độ thử nghiệm)".into(),
+            )));
+            continue;
+        }
         if a.locked_region {
             rows.push(row(MatchAction::Skip(
                 "khóa vùng (F4): không bao giờ tự đổi".into(),
@@ -458,7 +465,7 @@ mod tests {
         px.extend(uk);
         alive.extend(uka);
         let has_ip = |x: &Account| account_ip(x).is_some();
-        let rows = plan_match(&a, &px, &alive, &HashMap::new(), &has_ip);
+        let rows = plan_match(&a, &px, &alive, &HashMap::new(), &has_ip, true);
         let get = |id: &str| {
             rows.iter()
                 .find(|r| r.account == id)
@@ -502,7 +509,7 @@ mod tests {
         px[0].tags = vec!["public".into()];
         alive.insert(px[0].id.clone(), 10);
         let has_ip = |x: &Account| account_ip(x).is_some();
-        let rows = plan_match(&a, &px, &alive, &HashMap::new(), &has_ip);
+        let rows = plan_match(&a, &px, &alive, &HashMap::new(), &has_ip, true);
         let get = |id: &str| {
             rows.iter()
                 .find(|r| r.account == id)
@@ -577,7 +584,7 @@ mod tests {
         let mut sticky = HashMap::new();
         sticky.insert("us1".to_owned(), dead.clone());
         let has_ip = |x: &Account| account_ip(x).is_some();
-        let rows = plan_match(&a, &px, &alive, &sticky, &has_ip);
+        let rows = plan_match(&a, &px, &alive, &sticky, &has_ip, false);
         let us1 = &rows[0];
         assert_eq!(
             us1.action,
@@ -591,7 +598,7 @@ mod tests {
         // a live sticky is simply kept
         let mut st = HashMap::new();
         st.insert("us1".to_owned(), px[1].id.clone());
-        let rows = plan_match(&a, &px, &alive, &st, &has_ip);
+        let rows = plan_match(&a, &px, &alive, &st, &has_ip, false);
         assert_eq!(rows[0].action, MatchAction::KeepSticky);
     }
 }

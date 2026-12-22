@@ -142,6 +142,13 @@ static PARTIAL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::n
 /// Resolve proxy host names through the logged DNS cache (default on in v0.1.3).
 static AUTO_DNS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 
+/// Lab mode (Nâng cao): `sample` accounts run with public proxies, clearly labelled.
+static LAB: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn lab() -> bool {
+    LAB.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 fn partial() -> bool {
     PARTIAL.load(std::sync::atomic::Ordering::Relaxed)
 }
@@ -152,7 +159,13 @@ fn auto_dns() -> bool {
 
 fn plan() -> Result<FleetPlan, String> {
     let cfg = load_fleet_config_from(&root(), accounts_file().as_deref(), &resolve_system)?;
-    let mut p = FleetPlan::build(&cfg).map_err(|e| e.to_string())?;
+    let mut p = if lab() {
+        FleetPlan::build_lab(&cfg)
+    } else {
+        FleetPlan::build(&cfg)
+    }
+    .map_err(|e| e.to_string())?;
+    // zero-config: partial is always on in the app; broken accounts are EXCLUDED, never a stop
     if partial() {
         p.exclude_unsafe();
     }
@@ -1098,6 +1111,7 @@ fn preflight() -> Result<Value, String> {
         accounts_file().as_deref(),
         &resolve_system,
         partial(),
+        lab(),
     )
 }
 
@@ -1130,7 +1144,7 @@ fn pool_match_preview() -> Result<Value, String> {
     let res = ops::probe_all(&entries, 8, std::time::Duration::from_secs(3));
     ops::save_health(&root(), &res)?;
     let alive = ops::load_health(&root());
-    let (_, _, lines) = ops::plan(&root(), &accounts_path(), &alive)?;
+    let (_, _, lines) = ops::plan(&root(), &accounts_path(), &alive, lab())?;
     Ok(json!({
         "proxies": entries.len(),
         "alive": alive.len(),
@@ -1144,7 +1158,7 @@ fn pool_match_preview() -> Result<Value, String> {
 fn pool_match_apply(rematch: bool) -> Result<Value, String> {
     use ipplane_control_plane::pool_ops as ops;
     let alive = ops::load_health(&root());
-    let (_, proxies, lines) = ops::plan(&root(), &accounts_path(), &alive)?;
+    let (_, proxies, lines) = ops::plan(&root(), &accounts_path(), &alive, lab())?;
     let r = ops::apply(&root(), &accounts_path(), &lines, &proxies, rematch)?;
     Ok(json!({ "changed": r.changed, "backup": r.backup.display().to_string() }))
 }
