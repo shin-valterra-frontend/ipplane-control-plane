@@ -32,6 +32,9 @@ pub struct Account {
     pub asn: Asn,
     pub proxy_url: String,
     pub note: Option<String>,
+    /// Optional operator grouping (e.g. `ig`, `fb`, `muse`) used for fleet summaries.
+    #[serde(default)]
+    pub group: Option<String>,
 }
 
 #[derive(serde::Deserialize)]
@@ -64,6 +67,14 @@ mod tests {
     use super::*;
 
     const DOCS: &str = include_str!("../../../docs/accounts.yaml");
+
+    #[test]
+    fn group_is_optional_and_parsed() {
+        let y = "accounts:\n  - {id: a, region: Us, locked_region: false, asn: 1, proxy_url: \"socks5://203.0.113.1:1\", group: ig}\n  - {id: b, region: Us, locked_region: false, asn: 1, proxy_url: \"socks5://203.0.113.2:1\"}\n";
+        let a = parse_accounts(y).unwrap();
+        assert_eq!(a[0].group.as_deref(), Some("ig"));
+        assert_eq!(a[1].group, None);
+    }
 
     #[test]
     fn parses_docs_accounts_yaml() {

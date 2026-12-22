@@ -208,6 +208,7 @@ mod tests {
             asn: Asn(1),
             proxy_url: url.into(),
             note: None,
+            group: None,
         }
     }
 

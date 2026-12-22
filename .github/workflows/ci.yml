@@ -77,4 +77,9 @@ jobs:
       - run: npm run typecheck
       - run: npm test
       - run: npm run build
-      - run: cargo check --manifest-path src-tauri/Cargo.toml
+      - run: cargo build --release -p ipplane-control-plane --manifest-path ../Cargo.toml
+      - name: GUI engine bridge against real ipplane run (WFP)
+        run: cargo test --manifest-path src-tauri/Cargo.toml
+        env:
+          IPPLANE_WFP_SMOKE: "1"
+          IPPLANE_BIN: ${{ github.workspace }}/target/release

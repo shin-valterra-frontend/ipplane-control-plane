@@ -284,6 +284,7 @@ mod tests {
             asn: Asn(1),
             proxy_url: "socks5://203.0.113.1:1080".into(),
             note: None,
+            group: None,
         }
     }
 

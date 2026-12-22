@@ -1,0 +1,146 @@
+//! Pure mapping from backend group counts to the UI snapshot (testable without a window).
+
+use serde_json::{json, Value};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Group {
+    pub name: String,
+    pub accounts: u32,
+    pub active: u32,
+}
+
+pub struct Inputs<'a> {
+    pub running: bool,
+    pub armed: bool,
+    pub paused: bool,
+    pub groups: &'a [Group],
+    pub rules_total: u32,
+}
+
+fn title(s: &str) -> String {
+    let mut c = s.chars();
+    c.next()
+        .map(|f| f.to_uppercase().collect::<String>() + c.as_str())
+        .unwrap_or_default()
+}
+
+pub fn to_ui(i: &Inputs) -> Value {
+    let total: u32 = i.groups.iter().map(|g| g.accounts).sum();
+    let active: u32 = i.groups.iter().map(|g| g.active).sum();
+    let muse = i.groups.iter().find(|g| g.name == "muse");
+    let (m_ok, m_total) = muse.map_or((active, total), |g| (g.active, g.accounts));
+    let networks: Vec<Value> = i
+        .groups
+        .iter()
+        .filter(|g| g.name != "muse")
+        .map(|g| {
+            json!({
+                "id": g.name,
+                "code": g.name.chars().take(2).collect::<String>().to_uppercase(),
+                "name": title(&g.name),
+                "accounts": g.accounts,
+                "healthy": g.active,
+                "quarantined": g.accounts - g.active,
+            })
+        })
+        .collect();
+    let ok_dots = if total == 0 {
+        0
+    } else {
+        ((96 * u64::from(active) + u64::from(total) / 2) / u64::from(total)) as usize
+    };
+    let matrix: Vec<&str> = (0..96)
+        .map(|n| if n < ok_dots { "ok" } else { "warn" })
+        .collect();
+    json!({
+        "fleetOn": i.running && !i.paused,
+        "activeSessions": total,
+        "online": active,
+        "quarantined": total - active,
+        "pingMs": 0,
+        "rulesApplied": if i.running { i.rules_total } else { 0 },
+        "rulesTotal": i.rules_total,
+        "badges": { "f4Island": true, "wfpActive": i.running && i.armed, "tailscaleV6": true,
+                    "tailscalePrefix": "fd7a:115c:a1e0::/48" },
+        "muse": { "healthy": m_ok, "total": m_total, "batch": "Muse-100-Batch",
+                  "batches": ["Muse-100-Batch"] },
+        "social": { "preset": "ULTRA-PROMPT-100", "throughputPerMin": 0, "maxConcurrency": 64,
+                    "networks": networks, "matrix": matrix,
+                    "latencyHistory": [0, 0], "throughputHistory": [0, 0] },
+        "killSwitch": { "armed": i.running && i.armed, "blockAccountTraffic": false,
+                        "hardPermit": true, "mediaUdp": 9000, "mediaTcp": 1935, "ipv6Bypass": true },
+        "systemHealthPct": if total == 0 { 100 } else { 100 * active / total },
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn g(n: &str, a: u32, ok: u32) -> Group {
+        Group {
+            name: n.into(),
+            accounts: a,
+            active: ok,
+        }
+    }
+
+    #[test]
+    fn groups_become_networks_and_muse_is_split_out() {
+        let groups = [g("muse", 100, 100), g("ig", 42, 42), g("fb", 12, 10)];
+        let v = to_ui(&Inputs {
+            running: true,
+            armed: true,
+            paused: false,
+            groups: &groups,
+            rules_total: 154,
+        });
+        assert_eq!(v["muse"]["total"], 100);
+        assert_eq!(v["social"]["networks"].as_array().unwrap().len(), 2);
+        assert_eq!(v["social"]["networks"][1]["code"], "FB");
+        assert_eq!(v["social"]["networks"][1]["quarantined"], 2);
+        assert_eq!(v["activeSessions"], 154);
+        assert_eq!(v["quarantined"], 2);
+    }
+
+    #[test]
+    fn dot_matrix_scales_with_health_and_has_96_dots() {
+        let groups = [g("ig", 100, 50)];
+        let v = to_ui(&Inputs {
+            running: true,
+            armed: true,
+            paused: false,
+            groups: &groups,
+            rules_total: 0,
+        });
+        let m = v["social"]["matrix"].as_array().unwrap();
+        assert_eq!(m.len(), 96);
+        assert_eq!(m.iter().filter(|d| *d == "ok").count(), 48);
+    }
+
+    #[test]
+    fn stopped_engine_shows_fleet_off_and_wfp_inactive() {
+        let v = to_ui(&Inputs {
+            running: false,
+            armed: true,
+            paused: false,
+            groups: &[g("ig", 2, 2)],
+            rules_total: 2,
+        });
+        assert_eq!(v["fleetOn"], false);
+        assert_eq!(v["badges"]["wfpActive"], false);
+        assert_eq!(v["rulesApplied"], 0);
+    }
+
+    #[test]
+    fn empty_fleet_does_not_divide_by_zero() {
+        let v = to_ui(&Inputs {
+            running: false,
+            armed: false,
+            paused: false,
+            groups: &[],
+            rules_total: 0,
+        });
+        assert_eq!(v["systemHealthPct"], 100);
+    }
+}
