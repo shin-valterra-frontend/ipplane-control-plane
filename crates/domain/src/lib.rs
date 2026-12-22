@@ -12,6 +12,8 @@ pub mod error;
 pub mod journal;
 pub mod killswitch;
 pub mod lease;
+pub mod prewarm;
+pub mod probation;
 pub mod profile;
 pub mod quarantine;
 pub mod queue;

@@ -140,6 +140,9 @@ fn rs_tree_matches_f1() {
         "domain/src/killswitch.rs",
         // Step 3: #9 profiles/presets.
         "domain/src/profile.rs",
+        // Step 3: #12 pre-warm and #15 probation.
+        "domain/src/prewarm.rs",
+        "domain/src/probation.rs",
         "domain/tests/f1_import_dag.rs",
         "domain/tests/f2_429_no_failover.rs",
         "domain/tests/f3_quorum_vote.rs",
