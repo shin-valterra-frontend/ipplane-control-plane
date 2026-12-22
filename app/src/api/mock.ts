@@ -1,5 +1,5 @@
 import type {
-  AccountDetail, DotState, EditPayload, EditPreview, MatchPreview, PoolEntry, PoolOptions, PoolPreview, PoolRequest, PoolsView, ProbeOutcome, ViewMode, WindowState, DryRunResult, FleetApi, FleetSnapshot, PendingAction, RuleDiffLine,
+  AdvancedView, AutoOnResult, AccountDetail, DotState, EditPayload, EditPreview, MatchPreview, PoolEntry, PoolOptions, PoolPreview, PoolRequest, PoolsView, ProbeOutcome, ViewMode, WindowState, DryRunResult, FleetApi, FleetSnapshot, PendingAction, RuleDiffLine,
 } from "./types";
 
 const REGIONS = ["US", "UK", "CA", "SG", "KR", "JP"];
@@ -159,6 +159,25 @@ export class MockApi implements FleetApi {
   partialOn = false;
   toastCb: ((m: string) => void) | null = null;
   async onToast(cb: (m: string) => void): Promise<() => void> { this.toastCb = cb; return () => { this.toastCb = null; }; }
+  autoOnCalls = 0;
+  subscription = "";
+  labOn = false;
+  progressCb: ((m: string) => void) | null = null;
+  async onProgress(cb: (m: string) => void): Promise<() => void> { this.progressCb = cb; return () => { this.progressCb = null; }; }
+  async autoOn(): Promise<AutoOnResult> {
+    this.autoOnCalls += 1;
+    this.progressCb?.("Đang chuẩn bị proxy…");
+    if (this.forceIssues.length > 0) {
+      return { ok: false, message: "Chưa có tài khoản nào có proxy sống: nhập Subscription URL ở Nâng cao.", notes: [] };
+    }
+    this.snap.fleetOn = true;
+    return { ok: true, running: 100, excluded: 0, assigned: 0, unmatched: 0, notes: [] };
+  }
+  async getAdvanced(): Promise<AdvancedView> {
+    return { subscriptions: this.subscription ? ["https://feed.example/…"] : [], hasSubscription: !!this.subscription, lab: this.labOn, attribution: "IP geolocation by DB-IP.com (CC BY 4.0)" };
+  }
+  async setSubscription(url: string): Promise<void> { this.windowCalls.push(`setSubscription:${url ? "set" : "clear"}`); this.subscription = url; }
+  async setLab(on: boolean): Promise<void> { this.windowCalls.push(`setLab:${on}`); this.labOn = on; this.window.lab = on; }
   async setAutoDns(on: boolean): Promise<void> { this.windowCalls.push(`setAutoDns:${on}`); this.window.autoDns = on; }
   matchCalls: string[] = [];
   async poolMatchPreview(): Promise<MatchPreview> {

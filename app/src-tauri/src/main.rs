@@ -134,7 +134,12 @@ fn tool(name: &str) -> PathBuf {
 static ACCOUNTS_FILE: Mutex<Option<PathBuf>> = Mutex::new(None);
 
 fn accounts_file() -> Option<PathBuf> {
-    ACCOUNTS_FILE.lock().ok().and_then(|g| g.clone())
+    if let Some(f) = ACCOUNTS_FILE.lock().ok().and_then(|g| g.clone()) {
+        return Some(f);
+    }
+    // lab mode has its own file so the samples never mix with production data
+    let sample = root().join("docs/accounts.sample.yaml");
+    (lab() && sample.exists()).then_some(sample)
 }
 
 /// Operator opt-in (saved in window-state.json): run only the safe accounts.
@@ -149,8 +154,11 @@ fn lab() -> bool {
     LAB.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+/// v0.1.4: partial is the only mode of the app (accounts without a lane are EXCLUDED, the rest
+/// run); the saved opt-in is kept only for older settings files.
 fn partial() -> bool {
-    PARTIAL.load(std::sync::atomic::Ordering::Relaxed)
+    let _ = PARTIAL.load(std::sync::atomic::Ordering::Relaxed);
+    true
 }
 
 fn auto_dns() -> bool {
@@ -416,6 +424,9 @@ fn start(st: &AppState) -> Result<(), String> {
         }
         if auto_dns() {
             extra.push("--resolve-dns");
+        }
+        if lab() {
+            extra.push("--lab");
         }
         *g = Some(Engine::spawn(
             &tool("ipplane"),
@@ -1094,6 +1105,109 @@ fn set_partial_opt_in(
     Ok(())
 }
 
+/// One-switch ON: harvest/match what is missing, then start the engine (WFP + local gateways).
+/// No question is ever asked; the outcome (and any reason it could not start) is returned for an
+/// inline status line. Progress lines go out as `ipplane-progress` events.
+#[tauri::command]
+async fn auto_on(app: tauri::AppHandle, st: tauri::State<'_, AppState>) -> Result<Value, String> {
+    let emit = {
+        let app = app.clone();
+        move |m: &str| {
+            let _ = app.emit("ipplane-progress", m.to_owned());
+        }
+    };
+    emit("Đang chuẩn bị proxy…");
+    let accounts = accounts_file().unwrap_or_else(|| root().join("docs/accounts.yaml"));
+    let lab_mode = lab();
+    let app2 = app.clone();
+    let rep = tauri::async_runtime::spawn_blocking(move || {
+        ipplane_control_plane::autoon::prepare_real(&root(), &accounts, lab_mode, false, &|m| {
+            let _ = app2.emit("ipplane-progress", m.to_owned());
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    let mut notes: Vec<String> = Vec::new();
+    let (assigned, unmatched) = match rep {
+        Ok(r) => {
+            notes.extend(r.notes);
+            (r.assigned, r.unmatched)
+        }
+        Err(e) => {
+            notes.push(format!("Chuẩn bị proxy lỗi: {e}"));
+            (Vec::new(), Vec::new())
+        }
+    };
+    emit("Đang bật WFP và cổng cục bộ…");
+    let p = plan()?;
+    let runnable = p
+        .entries
+        .iter()
+        .filter(|e| e.state == PlanState::Active && e.issues.is_empty())
+        .count();
+    if runnable == 0 {
+        let why = if p.entries.iter().all(|e| e.state == PlanState::Sample) {
+            "Chưa có tài khoản thật: trỏ file tài khoản ở Nâng cao (hoặc bật chế độ thử)."
+        } else {
+            "Chưa có tài khoản nào có proxy sống: nhập Subscription URL ở Nâng cao."
+        };
+        return Ok(json!({ "ok": false, "message": why, "notes": notes }));
+    }
+    start(&st)?;
+    let ports = {
+        let mut g = st.engine.lock().map_err(|e| e.to_string())?;
+        match g.as_mut() {
+            Some(e) => serde_json::from_str::<Value>(&e.call("snapshot")?)
+                .ok()
+                .map(|v| v["accounts"].clone()),
+            None => None,
+        }
+    };
+    let _ = ports;
+    Ok(json!({
+        "ok": true,
+        "running": runnable,
+        "excluded": p.entries.iter().filter(|e| matches!(e.state, PlanState::Excluded(_))).count(),
+        "assigned": assigned.len(),
+        "unmatched": unmatched.len(),
+        "notes": notes,
+    }))
+}
+
+/// Advanced: the paid subscription URL(s), lab mode and the DB-IP attribution text.
+#[tauri::command]
+fn get_advanced() -> Value {
+    let s = ipplane_control_plane::harvest::load_sources(&root());
+    json!({
+        // shown masked: the URL may carry a token
+        "subscriptions": s.paid.iter().map(|u| ipplane_control_plane::harvest::mask_url(u)).collect::<Vec<_>>(),
+        "hasSubscription": !s.paid.is_empty(),
+        "lab": lab(),
+        "attribution": "IP geolocation by DB-IP.com (CC BY 4.0), https://db-ip.com",
+    })
+}
+
+/// Save the paid subscription URL (replaces the list). An empty string clears it.
+#[tauri::command]
+fn set_subscription(url: String) -> Result<(), String> {
+    let mut s = ipplane_control_plane::harvest::load_sources(&root());
+    let u = url.trim();
+    if !u.is_empty() && !(u.starts_with("http://") || u.starts_with("https://")) {
+        return Err("Subscription URL phải bắt đầu bằng http:// hoặc https://".into());
+    }
+    s.paid = if u.is_empty() { Vec::new() } else { vec![u.to_owned()] };
+    ipplane_control_plane::harvest::save_sources(&root(), &s)
+}
+
+/// Turn the lab mode on/off (saved). Lab = sample accounts + public proxies, warning banner.
+#[tauri::command]
+fn set_lab(app: tauri::AppHandle, st: tauri::State<AppState>, on: bool) -> Result<(), String> {
+    LAB.store(on, std::sync::atomic::Ordering::Relaxed);
+    st.win.lock().map_err(|e| e.to_string())?.lab = on;
+    persist(&app, &st);
+    Ok(())
+}
+
 /// Turn the logged DNS resolution on or off (saved).
 #[tauri::command]
 fn set_auto_dns(app: tauri::AppHandle, st: tauri::State<AppState>, on: bool) -> Result<(), String> {
@@ -1224,8 +1338,40 @@ fn set_accounts_file(
 
 /// Background TCP health of the proxy manifest: every 15 s while starting up (first minute),
 /// then every 60 s; after failures the wait doubles up to 5 minutes. At most 8 connects at once.
-fn start_health_thread() {
-    std::thread::spawn(|| {
+/// Self-healing while the fleet is ON: when a proxy in use died, find a replacement (harvest if
+/// short, then `rematch`), write it with `.bak` + audit and reload only the accounts that changed.
+/// F4 / locked accounts are never touched (the matcher skips them). No dialog, no question.
+fn self_heal(app: &tauri::AppHandle) {
+    let Some(st) = app.try_state::<AppState>() else { return };
+    if !st.engine.lock().map(|g| g.is_some()).unwrap_or(false) {
+        return;
+    }
+    let alive = ipplane_control_plane::pool_ops::load_health(&root());
+    let Ok((_, _, lines)) = ipplane_control_plane::pool_ops::plan(&root(), &accounts_path(), &alive, lab()) else {
+        return;
+    };
+    use ipplane_domain::proxy_pool::MatchAction;
+    if !lines.iter().any(|l| matches!(l.row.action, MatchAction::NeedsConfirm { .. } | MatchAction::Assign { .. })) {
+        return;
+    }
+    let Ok(rep) = ipplane_control_plane::autoon::prepare_real(&root(), &accounts_path(), lab(), true, &|_| {}) else {
+        return;
+    };
+    if rep.assigned.is_empty() {
+        return;
+    }
+    if let Ok(mut g) = st.engine.lock() {
+        if let Some(e) = g.as_mut() {
+            for id in &rep.assigned {
+                let _ = e.call(&format!("reload-account {id}"));
+            }
+        }
+    }
+    let _ = app.emit("ipplane-toast", format!("Đã tự thay proxy cho {} tài khoản", rep.assigned.len()));
+}
+
+fn start_health_thread(app: tauri::AppHandle) {
+    std::thread::spawn(move || {
         use ipplane_control_plane::pool_ops as ops;
         let started = std::time::Instant::now();
         let mut fails = 0u32;
@@ -1236,6 +1382,7 @@ fn start_health_thread() {
                 let res = ops::probe_all(&entries, 8, std::time::Duration::from_secs(3));
                 any_up = res.values().any(Option::is_some);
                 let _ = ops::save_health(&root(), &res);
+                self_heal(&app);
             }
             fails = if any_up { 0 } else { (fails + 1).min(5) };
             let base = if started.elapsed() < std::time::Duration::from_secs(60) {
@@ -1260,7 +1407,8 @@ fn setup_window(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> 
         std::sync::atomic::Ordering::Relaxed,
     );
     AUTO_DNS.store(settings.auto_dns, std::sync::atomic::Ordering::Relaxed);
-    start_health_thread();
+    LAB.store(settings.lab, std::sync::atomic::Ordering::Relaxed);
+    start_health_thread(app.handle().clone());
     if let Some(f) = &settings.accounts_file {
         if let Ok(mut g) = ACCOUNTS_FILE.lock() {
             *g = Some(PathBuf::from(f));
@@ -1354,6 +1502,10 @@ fn main() {
             set_tray_on_minimize,
             set_accounts_file,
             set_partial_opt_in,
+            auto_on,
+            get_advanced,
+            set_subscription,
+            set_lab,
             set_auto_dns,
             preflight,
             pool_match_preview,

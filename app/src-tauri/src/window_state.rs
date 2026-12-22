@@ -52,6 +52,8 @@ pub struct WindowSettings {
     pub partial_opt_in: bool,
     /// Resolve proxy host names through the logged DNS cache when turning ON (default on).
     pub auto_dns: bool,
+    /// Lab mode (Nâng cao): sample accounts + public proxies, with a warning banner.
+    pub lab: bool,
 }
 
 impl Default for WindowSettings {
@@ -65,6 +67,7 @@ impl Default for WindowSettings {
             accounts_file: None,
             partial_opt_in: false,
             auto_dns: true,
+            lab: false,
         }
     }
 }
@@ -200,6 +203,7 @@ mod tests {
             accounts_file: Some("D:\\x\\a.yaml".into()),
             partial_opt_in: true,
             auto_dns: false,
+            lab: true,
         };
         save(&f, &s).unwrap();
         assert_eq!(load(&f), s);

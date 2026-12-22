@@ -50,7 +50,7 @@ describe("fleet store", () => {
     expect(ctx.api.applied).toEqual([]);
   });
 
-  it("turning the fleet off or on is one click when nothing blocks it", async () => {
+  it("turning the fleet off or on is one click and ON never opens a modal", async () => {
     await ctx.store.getState().load();
     await ctx.store.getState().request({ kind: "toggleFleet", on: false });
     expect(ctx.store.getState().modal).toBeNull();
@@ -58,19 +58,23 @@ describe("fleet store", () => {
     expect(ctx.store.getState().notice).toMatch(/tắt/);
     await ctx.store.getState().request({ kind: "toggleFleet", on: true });
     expect(ctx.store.getState().modal).toBeNull();
-    expect(ctx.api.applied).toHaveLength(2);
+    expect(ctx.api.autoOnCalls).toBe(1); // the backend prepares proxies, WFP and local ports
+    expect(ctx.store.getState().starting).toBeNull();
+    expect(ctx.store.getState().notice).toMatch(/Đã bật/);
     expect(ctx.store.getState().snapshot!.fleetOn).toBe(true);
   });
 
-  it("turning on with blocking issues shows them in a modal and applies nothing; turning off is never blocked", async () => {
+  it("when ON cannot start, the reason is an inline line, never a modal or a dry-run", async () => {
     ctx.api.forceIssues = ["acc_uk_01: host là tên miền"];
     await ctx.store.getState().load();
     await ctx.store.getState().request({ kind: "toggleFleet", on: true });
-    expect(ctx.store.getState().modal?.result.issues).toEqual(["acc_uk_01: host là tên miền"]);
+    const st = ctx.store.getState();
+    expect(st.modal).toBeNull();
+    expect(st.autoError).toMatch(/Subscription URL/);
     expect(ctx.api.applied).toEqual([]);
-    ctx.store.getState().cancel();
     await ctx.store.getState().request({ kind: "toggleFleet", on: false });
     expect(ctx.api.applied).toHaveLength(1);
+    expect(ctx.store.getState().autoError).toBeNull();
   });
 
   it("refuses to apply when the dry-run reports issues", async () => {

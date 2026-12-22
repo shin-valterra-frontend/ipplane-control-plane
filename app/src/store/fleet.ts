@@ -33,6 +33,11 @@ export interface FleetState {
   accountsFile: string | null;
   /** One-line confirmation after a one-click action (e.g. turning the fleet on). */
   notice: string | null;
+  /** Inline progress while the one-switch ON runs ("Đang tìm proxy…"); never a dialog. */
+  starting: string | null;
+  /** Inline reason when ON could not start (never a dialog). */
+  autoError: string | null;
+  lab: boolean;
   editor: EditorState | null;
   load(): Promise<void>;
   loadWindowState(): Promise<void>;
@@ -47,6 +52,9 @@ export interface FleetState {
   setPartialOptIn(on: boolean): Promise<void>;
   setAutoDns(on: boolean): Promise<void>;
   setNotice(message: string | null): void;
+  setProgress(message: string): void;
+  startAuto(): Promise<void>;
+  setLab(on: boolean): Promise<void>;
   minimize(): Promise<void>;
   probe(id: string): Promise<void>;
   openEditor(account: AccountDetail): void;
@@ -71,6 +79,9 @@ export function createFleetStore(api: FleetApi) {
     autoDns: true,
     accountsFile: null,
     notice: null,
+    starting: null,
+    autoError: null,
+    lab: false,
     editor: null,
 
     async load() {
@@ -84,7 +95,7 @@ export function createFleetStore(api: FleetApi) {
     async loadWindowState() {
       try {
         const w = await api.getWindowState();
-        set({ viewMode: w.viewMode, alwaysOnTop: w.alwaysOnTop, trayOnMinimize: w.trayOnMinimize, partialOptIn: w.partialOptIn ?? false, autoDns: w.autoDns ?? true, accountsFile: w.accountsFile ?? null });
+        set({ viewMode: w.viewMode, alwaysOnTop: w.alwaysOnTop, trayOnMinimize: w.trayOnMinimize, partialOptIn: w.partialOptIn ?? false, autoDns: w.autoDns ?? true, lab: w.lab ?? false, accountsFile: w.accountsFile ?? null });
       } catch (e) {
         set({ error: msg(e) });
       }
@@ -94,21 +105,51 @@ export function createFleetStore(api: FleetApi) {
       try {
         set({ notice: null });
         if (action.kind === "toggleFleet") {
-          // one click: turning off never needs a preview; turning on only stops to show problems
+          // v0.1.4: ON never opens a dialog. Harvest/match/start run in the background and the
+          // outcome is an inline line; OFF is one click as before.
           if (action.on) {
-            const result = await api.dryRun(action);
-            if (!result.ok || result.issues.length > 0) {
-              set({ modal: { action, result, stage: "preview" }, error: null });
-              return;
-            }
+            await get().startAuto();
+            return;
           }
+          set({ autoError: null, starting: null });
           await api.apply(action);
-          set({ lastApplied: action, error: null, notice: action.on ? "Đã bật đội tài khoản." : "Đã tắt đội tài khoản." });
+          set({ lastApplied: action, error: null, notice: "Đã tắt đội tài khoản." });
           await get().load();
           return;
         }
         const result = await api.dryRun(action);
         set({ modal: { action, result, stage: "preview" }, error: null });
+      } catch (e) {
+        set({ error: msg(e) });
+      }
+    },
+
+    setProgress(message) {
+      if (get().starting !== null) set({ starting: message });
+    },
+
+    async startAuto() {
+      if (get().starting !== null) return;
+      set({ starting: "Đang chuẩn bị proxy…", autoError: null, notice: null, error: null });
+      try {
+        const r = await api.autoOn();
+        if (r.ok) {
+          const extra = r.excluded ? ` (${r.excluded} tài khoản chưa sẵn sàng bị loại)` : "";
+          set({ starting: null, lastApplied: { kind: "toggleFleet", on: true }, notice: `Đã bật đội tài khoản.${extra}` });
+        } else {
+          set({ starting: null, autoError: r.message ?? "Chưa bật được." });
+        }
+        await get().load();
+      } catch (e) {
+        set({ starting: null, error: msg(e) });
+      }
+    },
+
+    async setLab(on) {
+      try {
+        await api.setLab(on);
+        set({ lab: on });
+        await get().load();
       } catch (e) {
         set({ error: msg(e) });
       }

@@ -23,9 +23,11 @@ export function App({ api, onClose }: { api: FleetApi; onClose?: () => void }) {
   const editor = useFleet(store, (x) => x.editor);
   const error = useFleet(store, (x) => x.error);
   const notice = useFleet(store, (x) => x.notice);
-  const partialOptIn = useFleet(store, (x) => x.partialOptIn);
   const autoDns = useFleet(store, (x) => x.autoDns);
   const lastApplied = useFleet(store, (x) => x.lastApplied);
+  const starting = useFleet(store, (x) => x.starting);
+  const autoError = useFleet(store, (x) => x.autoError);
+  const lab = useFleet(store, (x) => x.lab);
   const [diag, setDiag] = useState<string | null>(null);
   const [help, setHelp] = useState(false);
   const st = store.getState();
@@ -47,6 +49,13 @@ export function App({ api, onClose }: { api: FleetApi; onClose?: () => void }) {
   useEffect(() => {
     let off: (() => void) | undefined;
     void api.onToast?.((m) => store.getState().setNotice(m)).then((u) => { off = u; });
+    return () => off?.();
+  }, [api, store]);
+
+  // Progress lines of the one-switch ON ("Đang tìm proxy…") appear inline under the switch.
+  useEffect(() => {
+    let off: (() => void) | undefined;
+    void api.onProgress?.((m) => store.getState().setProgress(m)).then((u) => { off = u; });
     return () => off?.();
   }, [api, store]);
 
@@ -84,13 +93,11 @@ export function App({ api, onClose }: { api: FleetApi; onClose?: () => void }) {
             onMinimize={() => void st.minimize()} onClose={close} onHelp={() => setHelp(true)} />
           {s ? (
             <>
-              <GlobalFleetHero s={s} onToggle={toggleFleet} />
+              <GlobalFleetHero s={s} onToggle={toggleFleet} starting={starting} />
               <MuseClusterCard s={s.muse} geoDb={s.geoDb} onProbe={probe} onEdit={st.openEditor} onGeoHelp={() => setHelp(true)}
                 accounts={s.accountList.filter((a) => a.group === "muse")} />
               <SocialFleetSection s={s.social} accounts={s.accountList} geoDb={s.geoDb}
                 onProbe={probe} onEdit={st.openEditor} onGeoHelp={() => setHelp(true)}
-                onSync={() => void st.request({ kind: "syncPreset" })}
-                onDryRun={() => void st.request({ kind: "syncPreset" })}
                 onRetry={(network) => void st.request({ kind: "retryQuarantine", network })} />
               <KillSwitchCard k={s.killSwitch} healthPct={s.systemHealthPct} tailscalePrefix={s.badges.tailscalePrefix}
                 onCleanup={() => void st.request({ kind: "wfpCleanup" })}
@@ -105,10 +112,17 @@ export function App({ api, onClose }: { api: FleetApi; onClose?: () => void }) {
           {vi.partialBanner(s.partial.excluded, s.partial.sample)}
         </div>
       )}
+      {lab && !compact && (
+        <div role="note" data-tone="warning" style={{ padding: "6px 10px", fontSize: 11, borderRadius: 8, color: "var(--warning)", background: "rgba(251,191,36,.10)", border: "1px solid var(--warning)" }}>
+          {vi.labBanner}
+        </div>
+      )}
+      {compact && starting && <div role="status" className="mono" style={{ fontSize: 11, color: "var(--text-2)" }}>{starting}</div>}
+      {autoError && <div role="status" data-tone="warning" className="mono" style={{ fontSize: 11, color: "var(--warning)" }}>{autoError}</div>}
       {notice && <div role="status" className="mono" style={{ fontSize: 11, color: "var(--healthy)" }}>{notice}</div>}
       {error && <div role="alert" className="mono" style={{ fontSize: 11, color: "var(--danger)" }}>{vi.errorPrefix}: {error}</div>}
       {help && !compact && (
-        <HelpModal api={api} partialOptIn={partialOptIn} onTogglePartial={(on) => void st.setPartialOptIn(on)} autoDns={autoDns} onToggleAutoDns={(on) => void st.setAutoDns(on)} trayOnMinimize={tray} onToggleTray={(on) => void st.setTrayOnMinimize(on)} accountsFile={accountsFile} onSetAccountsFile={(p) => void st.setAccountsFile(p)} onClose={() => setHelp(false)} />
+        <HelpModal api={api} lab={lab} onToggleLab={(on) => void st.setLab(on)} onSync={() => { setHelp(false); void st.request({ kind: "syncPreset" }); }} autoDns={autoDns} onToggleAutoDns={(on) => void st.setAutoDns(on)} trayOnMinimize={tray} onToggleTray={(on) => void st.setTrayOnMinimize(on)} accountsFile={accountsFile} onSetAccountsFile={(p) => void st.setAccountsFile(p)} onClose={() => setHelp(false)} />
       )}
       {editor && !compact && (
         <EditAccountModal editor={editor} loadPool={loadPool}
@@ -126,12 +140,7 @@ export function App({ api, onClose }: { api: FleetApi; onClose?: () => void }) {
               st.openEditor(acc);
             }
           }}
-          onRetry={() => void st.request(modal.action)}
-          onPartial={() => {
-            const act = modal.action;
-            st.cancel();
-            void st.setPartialOptIn(true).then(() => st.request(act));
-          }} />
+          onRetry={() => void st.request(modal.action)} />
       )}
     </div>
   );

@@ -97,3 +97,14 @@ accounts:
 - **DNS:** mặc định tự tra khi bật (có log, cache `cache/dns.json` 10 phút, ghim IP); tên miền trả nhiều IP vẫn bị chặn. Tắt ở Cài đặt.
 - **Thoát an toàn:** đóng app khi đang ON sẽ tự tắt, dọn WFP, hiện "Đã tắt VPN và dọn WFP" rồi mới thoát. Nút `-` thu xuống khay hệ thống mặc định.
 - **Kiểm tra trước:** `ipplane preflight [--json] [--partial]` (exit 0 sạch, 3 chạy được nhưng có loại/cảnh báo, 2 chưa thể bật).
+
+## v0.1.4 — Gạt ON là chạy
+
+Mở app, gạt công tắc ON. Không có cửa sổ hỏi nào: app tự lấy proxy còn thiếu (nguồn **trả phí**), ghép cho các tài khoản chưa có IP (có `.bak` + audit), bật WFP kill-switch và mở **cổng cục bộ** cho từng tài khoản. Tài khoản chưa sẵn sàng bị loại (EXCLUDED, chặn cứng nếu đã biết IP) để các làn còn lại vẫn chạy. Lý do (nếu chưa bật được) hiện thành một dòng ngay dưới công tắc.
+
+- **Cổng cục bộ (phương án A):** mỗi tài khoản có `127.0.0.1:<cổng>` (SOCKS5 và HTTP/CONNECT, không cần mật khẩu, chỉ nghe loopback). Trình duyệt/app trỏ vào cổng đó một lần; IppLane tự đăng nhập proxy thật. Cổng giữ ổn định (`state/ports.json`, bắt đầu từ 17080). Không bao giờ rơi về kết nối trực tiếp. Lưu ý: mọi tiến trình trên máy đều dùng được cổng loopback.
+- **Tài khoản thật:** `docs/accounts.yaml` mặc định **trống** — app không tự tạo tài khoản giả. 5 tài khoản mẫu nằm ở `docs/accounts.sample.yaml`, chỉ chạy ở **chế độ thử**.
+- **Nâng cao** (`?` ▸ Nâng cao, mặc định gập): Subscription URL (proxy trả phí, nhập một lần, hiển thị dạng che), chế độ thử (lab), tra DNS, file tài khoản, kiểm tra pool, đồng bộ preset, GeoIP.
+- **Chế độ thử (lab):** tài khoản mẫu dùng proxy công cộng miễn phí (TheSpeedX, monosans, proxifly), có banner vàng. **Không bao giờ** cấp cho tài khoản thật hay tài khoản khóa vùng (F4).
+- **Tự phục hồi:** khi ON, nếu proxy đang dùng chết, app tự tìm proxy thay (không đụng F4), ghi `.bak`, nạp lại đúng tài khoản đó.
+- **GeoIP:** đóng gói sẵn DB-IP Lite Country (CC BY 4.0, ghi nguồn: IP geolocation by DB-IP.com). Có `GeoLite2-Country.mmdb` thì ưu tiên nó; file hỏng thì tự quay về bản đóng gói.

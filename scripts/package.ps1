@@ -1,6 +1,6 @@
 # Build the release and package it: ipplane-<version>-windows-x64.zip (+ SHA256SUMS).
-# Usage: powershell -File scripts/package.ps1 [-Version 0.1.3] [-Out dist] [-WithGui] [-Installer]
-param([string]$Version = "0.1.3", [string]$Out = "dist", [switch]$WithGui, [switch]$Installer)
+# Usage: powershell -File scripts/package.ps1 [-Version 0.1.4] [-Out dist] [-WithGui] [-Installer]
+param([string]$Version = "0.1.4", [string]$Out = "dist", [switch]$WithGui, [switch]$Installer)
 $ErrorActionPreference = "Stop"
 Set-Location (Split-Path -Parent $PSScriptRoot)
 
@@ -13,7 +13,8 @@ if (Test-Path $dir) { Remove-Item -Recurse -Force $dir }
 New-Item -ItemType Directory -Force (Join-Path $dir "docs") | Out-Null
 Copy-Item target/release/ipplane.exe, target/release/ipplane-diag.exe $dir
 Copy-Item policy.toml, presets.toml $dir
-Copy-Item docs/accounts.yaml (Join-Path $dir "docs/accounts.yaml")
+Copy-Item assets/accounts.production.yaml (Join-Path $dir "docs/accounts.yaml")
+Copy-Item docs/accounts.yaml (Join-Path $dir "docs/accounts.sample.yaml")
 New-Item -ItemType Directory -Force (Join-Path $dir "presets") | Out-Null
 Copy-Item presets/*.yaml (Join-Path $dir "presets")
 Copy-Item assets/geo/dbip-country-lite.mmdb, assets/geo/ATTRIBUTION.txt $dir

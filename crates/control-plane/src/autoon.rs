@@ -27,6 +27,35 @@ pub struct PrepReport {
     pub notes: Vec<String>,
 }
 
+/// `prepare` with the real world plugged in: offline GeoIP from the root, real HTTP fetch and
+/// a real SOCKS5/HTTP handshake check. `progress` receives short Vietnamese status lines.
+///
+/// # Errors
+/// As [`prepare`].
+pub fn prepare_real(
+    root: &Path,
+    accounts_file: &Path,
+    lab: bool,
+    rematch: bool,
+    progress: &dyn Fn(&str),
+) -> Result<PrepReport, String> {
+    let db = crate::geo::GeoDb::load_from_root(root);
+    let geo = crate::harvest::region_lookup(&db);
+    let check = |e: &ipplane_domain::proxy_pool::ProxyEntry| {
+        crate::harvest::check_proxy(e, std::time::Duration::from_secs(4))
+    };
+    let o = Options {
+        geo: &geo,
+        fetch: &crate::harvest::fetch_text,
+        check: &check,
+        allow_private: false,
+        max_public: 60,
+        max_check: 120,
+        progress,
+    };
+    prepare(root, accounts_file, lab, rematch, &o)
+}
+
 /// Regions that lack live proxies: `(region, needed, live)`.
 fn deficits(root: &Path, accounts: &[Account], lab: bool) -> Vec<(String, usize, usize)> {
     let live = live_by_region(root);

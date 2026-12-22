@@ -290,7 +290,6 @@ pub fn harvest(root: &Path, src: &Sources, o: &Options) -> Result<HarvestReport,
 
 /// Offline region lookup from the loaded GeoIP database: `GB` becomes `UK`; unknown or
 /// unsupported countries give `None` (the importer then drops the line).
-#[must_use]
 pub fn region_lookup(db: &GeoDb) -> impl Fn(IpAddr) -> Option<String> + '_ {
     move |ip| db.country(ip).map(|c| crate::geo::normalize(&c))
 }

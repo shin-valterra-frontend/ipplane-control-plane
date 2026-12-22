@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import type {
-  DryRunResult, EditPayload, EditPreview, FleetApi, FleetSnapshot, PendingAction, PoolEntry,
+  AdvancedView, AutoOnResult, DryRunResult, EditPayload, EditPreview, FleetApi, FleetSnapshot, PendingAction, PoolEntry,
   MatchPreview, PoolOptions, PoolPreview, PoolRequest, PoolsView, ProbeOutcome, ViewMode, WindowState,
 } from "./types";
 
@@ -22,6 +22,14 @@ export class TauriApi implements FleetApi {
   getPools() { return invoke<PoolsView>("get_pools"); }
   setPartialOptIn(on: boolean) { return invoke<void>("set_partial_opt_in", { on }); }
   setAutoDns(on: boolean) { return invoke<void>("set_auto_dns", { on }); }
+  autoOn() { return invoke<AutoOnResult>("auto_on"); }
+  async onProgress(cb: (message: string) => void) {
+    const { listen } = await import("@tauri-apps/api/event");
+    return listen<string>("ipplane-progress", (e) => cb(e.payload));
+  }
+  getAdvanced() { return invoke<AdvancedView>("get_advanced"); }
+  setSubscription(url: string) { return invoke<void>("set_subscription", { url }); }
+  setLab(on: boolean) { return invoke<void>("set_lab", { on }); }
   poolMatchPreview() { return invoke<MatchPreview>("pool_match_preview"); }
   poolMatchApply(rematch: boolean) { return invoke<{ changed: string[]; backup: string }>("pool_match_apply", { rematch }); }
   poolMatchRollback() { return invoke<void>("pool_match_rollback"); }

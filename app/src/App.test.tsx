@@ -47,40 +47,53 @@ describe("App", () => {
     await vi_waitFor(() => expect(api.poolCalls.some((c) => c.startsWith("apply:"))).toBe(true));
   });
 
-  it("a blocked fleet-on explains why Apply is locked and offers a quick fix that opens the account editor", async () => {
+  it("flipping ON opens NO dialog: the switch turns on and the fleet runs", async () => {
+    const api = new MockApi();
+    render(<App api={api} onClose={() => {}} />);
+    await screen.findByText("Facebook");
+    const sw = () => screen.getAllByRole("switch")[0]!;
+    fireEvent.click(sw()); // starts ON -> OFF
+    await screen.findByText("Đã tắt đội tài khoản.");
+    expect(sw().getAttribute("aria-checked")).toBe("false");
+    fireEvent.click(sw()); // the scenario: open app, flip ON
+    await vi_waitFor(() => expect(api.autoOnCalls).toBe(1));
+    await screen.findByText(/Đã bật đội tài khoản/);
+    expect(sw().getAttribute("aria-checked")).toBe("true");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.queryByText(/Chưa thể bật|Bật một phần|Xem trước/)).toBeNull();
+  });
+
+  it("when ON has nothing to run it says why on the main screen, still without a dialog", async () => {
     const api = new MockApi();
     api.forceIssues = ["fb_002: proxy host res.example là tên miền và chưa có IP"];
     render(<App api={api} onClose={() => {}} />);
     await screen.findByText("Facebook");
-    const hero = screen.getAllByRole("switch")[0]!;
-    fireEvent.click(hero); // fleet starts ON: this turns it off in one click
+    fireEvent.click(screen.getAllByRole("switch")[0]!);
     await screen.findByText("Đã tắt đội tài khoản.");
     fireEvent.click(screen.getAllByRole("switch")[0]!);
-    const dlg = await screen.findByRole("dialog", { name: /XEM TRƯỚC|Xem trước/i });
-    expect(dlg.textContent).toMatch(/Chưa thể bật: 1 tài khoản/);
-    expect((within(dlg).getByRole("button", { name: "Áp dụng" }) as HTMLButtonElement).disabled).toBe(true);
-    fireEvent.click(within(dlg).getByRole("button", { name: "Sửa nhanh" }));
-    await screen.findByRole("dialog", { name: /Sửa proxy/ });
-    expect(screen.queryByRole("dialog", { name: /XEM TRƯỚC|Xem trước/i })).toBeNull();
+    expect(await screen.findByText(/nhập Subscription URL ở Nâng cao/)).toBeTruthy();
+    expect(screen.queryByRole("dialog")).toBeNull();
   });
 
-  it("the preview is short: one summary, errors grouped by cause, technical text and warnings folded", async () => {
+  it("the manual tools live under a collapsed Nâng cao, not on the main screen", async () => {
     const api = new MockApi();
-    api.forceIssues = ["acc_a: proxy host `a.example` là tên miền và chưa có IP", "acc_b: proxy host `b.example` là tên miền và chưa có IP"];
     render(<App api={api} onClose={() => {}} />);
     await screen.findByText("Facebook");
-    fireEvent.click(screen.getAllByRole("switch")[0]!);
-    await screen.findByText("Đã tắt đội tài khoản.");
-    fireEvent.click(screen.getAllByRole("switch")[0]!);
-    const dlg = await screen.findByRole("dialog", { name: /XEM TRƯỚC|Xem trước/i });
-    expect(within(dlg).getAllByText(/Proxy là tên miền, chưa có IP/)).toHaveLength(1);
-    expect(dlg.textContent).toMatch(/Chưa thể bật: 2 tài khoản/);
-    const folds = dlg.querySelectorAll("details");
-    expect(folds.length).toBeGreaterThanOrEqual(1);
-    expect([...folds].every((d) => !d.open)).toBe(true);
-    expect(dlg.querySelectorAll("pre").length).toBe(0);
-    fireEvent.click(within(dlg).getByRole("button", { name: /Bật một phần \(loại 2 TK lỗi\)/ }));
-    await vi_waitFor(() => expect(api.windowCalls).toContain("setPartialOptIn:true"));
+    expect(screen.queryByRole("button", { name: "Chạy thử & kiểm tra" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Đồng bộ preset cho 100 TK/ })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Hướng dẫn sử dụng" }));
+    const dlg = await screen.findByRole("dialog", { name: /Hướng dẫn/ });
+    const adv = dlg.querySelector("details")!;
+    expect(adv.open).toBe(false);
+    expect(adv.querySelector("summary")!.textContent).toBe("Nâng cao");
+    expect(within(adv as HTMLElement).getByRole("button", { name: "Kiểm tra pool & xem trước" })).toBeTruthy();
+    fireEvent.change(within(dlg).getByLabelText(/Subscription URL/), { target: { value: "https://feed.example/list?token=abc" } });
+    fireEvent.click(within(dlg).getByRole("button", { name: "Lưu" }));
+    await vi_waitFor(() => expect(api.windowCalls).toContain("setSubscription:set"));
+    expect(dlg.textContent).not.toContain("token=abc");
+    fireEvent.click(within(dlg).getByRole("switch", { name: "Chế độ thử (lab)" }));
+    await vi_waitFor(() => expect(api.windowCalls).toContain("setLab:true"));
+    expect(await screen.findByText(/CHẾ ĐỘ THỬ/)).toBeTruthy();
   });
 
   it("a yellow banner lists excluded and sample accounts, and a backend toast is shown", async () => {
@@ -107,15 +120,14 @@ describe("App", () => {
     await vi_waitFor(() => expect(api.matchCalls).toContain("rollback"));
   });
 
-  it("the partial and auto-DNS switches in settings are saved", async () => {
+  it("the auto-DNS switch in Nâng cao is saved", async () => {
     const api = new MockApi();
     render(<App api={api} onClose={() => {}} />);
     await screen.findByText("Facebook");
     fireEvent.click(screen.getByRole("button", { name: "Hướng dẫn sử dụng" }));
     const dlg = await screen.findByRole("dialog", { name: /Hướng dẫn/ });
-    fireEvent.click(within(dlg).getByRole("switch", { name: "Cho phép bật một phần" }));
     fireEvent.click(within(dlg).getByRole("switch", { name: "Tự tra DNS khi bật" }));
-    await vi_waitFor(() => expect(api.windowCalls).toEqual(expect.arrayContaining(["setPartialOptIn:true", "setAutoDns:false"])));
+    await vi_waitFor(() => expect(api.windowCalls).toEqual(expect.arrayContaining(["setAutoDns:false"])));
   });
 
   it("title bar shows one TAILSCALE v6 pill with the prefix in its tooltip, and the WFP block states it", async () => {

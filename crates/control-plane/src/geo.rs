@@ -498,7 +498,7 @@ mod tests {
             db.country("8.8.8.8".parse().unwrap()).as_deref(),
             Some("US")
         );
-        assert_eq!(db.country("1.1.1.1".parse().unwrap()).is_some(), true);
+        assert!(db.country("1.1.1.1".parse().unwrap()).is_some());
         let d = tempfile::tempdir().unwrap();
         assert!(matches!(GeoDb::load_from_root(d.path()), GeoDb::Missing));
         std::fs::copy(&f, d.path().join(BUNDLED_DB_FILE)).unwrap();

@@ -13,12 +13,10 @@ interface Props {
   onProbe(id: string): Promise<void> | void;
   onEdit(a: AccountDetail): void;
   onGeoHelp(): void;
-  onSync(): void;
-  onDryRun(): void;
   onRetry(n: SocialId): void;
 }
 
-export function SocialFleetSection({ s, accounts, geoDb, onProbe, onEdit, onGeoHelp, onSync, onDryRun, onRetry }: Props) {
+export function SocialFleetSection({ s, accounts, geoDb, onProbe, onEdit, onGeoHelp, onRetry }: Props) {
   const [open, setOpen] = useState(true);
   const [expanded, setExpanded] = useState<string | null>(null);
   return (
@@ -43,10 +41,6 @@ export function SocialFleetSection({ s, accounts, geoDb, onProbe, onEdit, onGeoH
                   {vi.throughput}: {s.throughputPerMin === null ? vi.unknown : `${s.throughputPerMin} req/m`} · {vi.concurrency}: {s.maxConcurrency} {vi.max}
                 </div>
                 <SparklinePair latency={s.latencyHistory} throughput={s.throughputHistory} />
-                <div style={{ display: "flex", gap: 8 }}>
-                  <button className="btn" onClick={onDryRun}>{vi.dryRun}</button>
-                  <button className="btn primary" onClick={onSync}>{vi.syncPreset}</button>
-                </div>
               </div>
             </div>
             <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>

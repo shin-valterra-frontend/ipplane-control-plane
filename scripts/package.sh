@@ -3,7 +3,7 @@
 # Usage: bash scripts/package.sh [version]        WITH_GUI=1 adds ipplane-gui; WITH_INSTALLER=1 also builds IppLane.app + .dmg (unsigned, unverified on real Macs)
 set -euo pipefail
 cd "$(dirname "$0")/.."
-VERSION="${1:-0.1.3}"
+VERSION="${1:-0.1.4}"
 ARCH="$(uname -m)"   # arm64 on Apple silicon
 NAME="ipplane-${VERSION}-macos-${ARCH}"
 DIR="dist/${NAME}"
@@ -14,7 +14,8 @@ rm -rf "$DIR"
 mkdir -p "$DIR/docs"
 cp target/release/ipplane target/release/ipplane-diag "$DIR/"
 cp policy.toml presets.toml "$DIR/"
-cp docs/accounts.yaml "$DIR/docs/accounts.yaml"
+cp assets/accounts.production.yaml "$DIR/docs/accounts.yaml"
+cp docs/accounts.yaml "$DIR/docs/accounts.sample.yaml"
 mkdir -p "$DIR/presets" && cp presets/*.yaml "$DIR/presets/"
 cp assets/geo/dbip-country-lite.mmdb assets/geo/ATTRIBUTION.txt "$DIR/"
 cp docs/RUNBOOK.md docs/RUNBOOK-macos.md docs/wfp-safety.md docs/USER_GUIDE.md docs/proxy-pool.example.yaml "$DIR/docs/"

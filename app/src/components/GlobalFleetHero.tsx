@@ -12,7 +12,7 @@ function Ring({ pct }: { pct: number }) {
   );
 }
 
-export function GlobalFleetHero({ s, onToggle }: { s: FleetSnapshot; onToggle(on: boolean): void }) {
+export function GlobalFleetHero({ s, onToggle, starting }: { s: FleetSnapshot; onToggle(on: boolean): void; starting?: string | null }) {
   const metric = (label: string, val: string, color?: string, testId?: string) => (
     <div>
       <div className="label">{label}</div>
@@ -29,7 +29,7 @@ export function GlobalFleetHero({ s, onToggle }: { s: FleetSnapshot; onToggle(on
         <span className="mono" style={{ fontSize: 28, fontWeight: 700 }}>{s.activeSessions}</span>
         <span style={{ fontSize: 14, color: "var(--text-2)", flex: 1 }}>{vi.activeSessions}</span>
         <button role="switch" aria-checked={s.fleetOn} aria-label={vi.fleetToggle}
-          onClick={() => onToggle(!s.fleetOn)}
+          onClick={() => onToggle(!s.fleetOn)} aria-busy={!!starting}
           style={{ width: 76, height: 38, borderRadius: 999, border: "1px solid var(--border-strong)", padding: 3,
             background: s.fleetOn ? "var(--healthy)" : "var(--elevated-pill)",
             display: "flex", justifyContent: s.fleetOn ? "flex-end" : "flex-start" }}>
@@ -37,6 +37,7 @@ export function GlobalFleetHero({ s, onToggle }: { s: FleetSnapshot; onToggle(on
             boxShadow: "inset 0 -2px 3px rgba(0,0,0,.25)" }} />
         </button>
       </div>
+      {starting && <div role="status" data-testid="starting" className="mono" style={{ fontSize: 11, color: "var(--accent, var(--text-2))", marginBottom: 8 }}>{starting}</div>}
       <div style={{ display: "flex", gap: 28 }}>
         {metric(vi.online, String(s.online), "var(--healthy)")}
         {metric(vi.quarantined, String(s.quarantined), s.quarantined ? "var(--warning)" : undefined)}

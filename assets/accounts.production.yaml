@@ -1,0 +1,5 @@
+# IppLane — tài khoản THẬT (production).
+# File này để trống có chủ đích: IppLane không tự tạo tài khoản giả.
+# Thêm tài khoản thật vào đây (hoặc trỏ file khác ở Hướng dẫn ▸ Nâng cao ▸ File tài khoản).
+# Tài khoản mẫu (residential-*.example) nằm ở docs/accounts.sample.yaml và chỉ chạy ở CHẾ ĐỘ THỬ.
+accounts: []

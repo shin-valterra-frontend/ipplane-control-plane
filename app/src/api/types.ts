@@ -109,6 +109,26 @@ export interface DryRunResult {
 
 export type ViewMode = "full" | "compact_14";
 
+/** Outcome of the one-switch ON (v0.1.4): never a dialog, only an inline line. */
+export interface AutoOnResult {
+  ok: boolean;
+  /** Inline reason when ok = false. */
+  message?: string;
+  running?: number;
+  excluded?: number;
+  assigned?: number;
+  unmatched?: number;
+  notes: string[];
+}
+
+/** "Nâng cao": the paid subscription (shown masked), lab mode and the GeoIP attribution. */
+export interface AdvancedView {
+  subscriptions: string[];
+  hasSubscription: boolean;
+  lab: boolean;
+  attribution: string;
+}
+
 export interface WindowState {
   x: number | null;
   y: number | null;
@@ -120,6 +140,8 @@ export interface WindowState {
   partialOptIn: boolean;
   /** Resolve proxy host names through the logged DNS cache. */
   autoDns: boolean;
+  /** Lab mode: sample accounts run with public proxies (warning banner). */
+  lab?: boolean;
 }
 
 export interface EditPayload {
@@ -224,6 +246,14 @@ export interface FleetApi {
   fitHeight(height: number): Promise<void>;
   setPartialOptIn(on: boolean): Promise<void>;
   setAutoDns(on: boolean): Promise<void>;
+  /** One-switch ON: harvest/match what is missing, then start WFP + local ports. */
+  autoOn(): Promise<AutoOnResult>;
+  /** Progress lines while `autoOn` runs; returns an unsubscribe. */
+  onProgress?(cb: (message: string) => void): Promise<() => void>;
+  getAdvanced(): Promise<AdvancedView>;
+  /** Save the paid subscription URL ("" clears it). */
+  setSubscription(url: string): Promise<void>;
+  setLab(on: boolean): Promise<void>;
   /** "Kiểm tra pool": probe the proxy manifest and preview the auto-match (nothing written). */
   poolMatchPreview(): Promise<MatchPreview>;
   poolMatchApply(rematch: boolean): Promise<{ changed: string[]; backup: string }>;
