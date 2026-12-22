@@ -139,4 +139,12 @@ jobs:
             dist/*.tar.gz
             dist/*.dmg
       - name: pf smoke (real pfctl, root, private anchor, documentation-range IP only)
-        run: sudo -E env "PATH=$PATH" "HOME=$HOME" IPPLANE_PF_SMOKE=1 cargo test -p ipplane-platform --test pf_smoke -- --nocapture
+        run: |
+          set +e
+          OUT=$(sudo -E env "PATH=$PATH" "HOME=$HOME" IPPLANE_PF_SMOKE=1 cargo test -p ipplane-platform --test pf_smoke -- --nocapture 2>&1)
+          RC=$?
+          echo "$OUT" | tail -60
+          if [ $RC -ne 0 ]; then
+            echo "::error::pf smoke failed rc=$RC: $(echo "$OUT" | grep -v '^\s*Compiling' | tail -25 | tr '\n' '|' | cut -c1-1800)"
+          fi
+          exit $RC
