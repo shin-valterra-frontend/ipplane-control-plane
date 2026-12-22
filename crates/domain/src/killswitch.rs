@@ -88,7 +88,7 @@ pub fn lane_of(acc: &Account, resolved: Option<IpAddr>) -> Result<Lane, KillErro
     }
     Ok(Lane {
         account: acc.id.clone(),
-        ip: ip.ok_or_else(bad)?,
+        ip: ip.ok_or_else(bad)?.to_canonical(),
         port,
         locked: acc.locked_region,
     })
@@ -227,6 +227,12 @@ mod tests {
 
     fn ip(s: &str) -> IpAddr {
         s.parse().unwrap()
+    }
+
+    #[test]
+    fn ipv4_mapped_ipv6_lane_is_canonicalized_to_v4() {
+        let l = lane_of(&acc("a", "socks5://[::ffff:203.0.113.7]:1080", false), None).unwrap();
+        assert_eq!(l.ip, "203.0.113.7".parse::<IpAddr>().unwrap());
     }
 
     #[test]

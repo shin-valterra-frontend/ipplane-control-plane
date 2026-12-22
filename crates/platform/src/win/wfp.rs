@@ -871,8 +871,11 @@ mod sys {
                 std::thread::spawn(move || {
                     while !stop.load(Ordering::SeqCst) {
                         std::thread::sleep(Duration::from_millis(100));
+                        // Lock order is always engine -> deadman, and the lock is held across
+                        // check, remove and disarm so `update` cannot interleave (review C1).
+                        let eng = engine.lock();
                         let expired = deadman.lock().is_expired(clock.now_unix_ms());
-                        if expired && engine.lock().remove_all_ipplane().is_ok() {
+                        if expired && eng.remove_all_ipplane().is_ok() {
                             deadman.lock().disarm();
                         }
                     }
@@ -892,8 +895,10 @@ mod sys {
         /// # Errors
         /// [`WfpError`] from [`WfpEngine::replace`]; the previous set stays in force.
         pub fn update(&self, specs: &[WfpFilterSpec]) -> Result<(), WfpError> {
-            self.engine.lock().replace(specs)?;
+            let eng = self.engine.lock();
+            eng.replace(specs)?;
             self.deadman.lock().arm(self.clock.now_unix_ms());
+            drop(eng);
             Ok(())
         }
 
@@ -914,8 +919,10 @@ mod sys {
         /// [`WfpError`] if removal fails; the switch stays armed and the watchdog keeps retrying
         /// only after expiry, so callers should retry or drop the value.
         pub fn disarm(&self) -> Result<usize, WfpError> {
-            let n = self.engine.lock().remove_all_ipplane()?;
+            let eng = self.engine.lock();
+            let n = eng.remove_all_ipplane()?;
             self.deadman.lock().disarm();
+            drop(eng);
             Ok(n)
         }
     }

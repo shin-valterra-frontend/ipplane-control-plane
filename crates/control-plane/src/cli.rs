@@ -167,8 +167,25 @@ pub fn execute<B: FleetBackend>(fleet: &mut Fleet<B>, cmd: &Command) -> Result<S
 
 /// Resolve a proxy host name to an IP using the system resolver.
 #[must_use]
+///
+/// A host that resolves to several distinct addresses (round-robin proxies, dual-stack) returns
+/// `None`: blocking one arbitrary address would leave the lane leaking via the others, so the
+/// account is reported UNPROTECTED instead.
 pub fn system_resolver(host: &str, port: u16) -> Option<IpAddr> {
-    (host, port).to_socket_addrs().ok()?.map(|a| a.ip()).next()
+    let addrs: Vec<IpAddr> = (host, port)
+        .to_socket_addrs()
+        .ok()?
+        .map(|a| a.ip())
+        .collect();
+    single_address(&addrs)
+}
+
+/// The one address all of `addrs` agree on (IPv4-mapped IPv6 counts as IPv4), if there is exactly one.
+#[must_use]
+pub fn single_address(addrs: &[IpAddr]) -> Option<IpAddr> {
+    let mut it = addrs.iter().map(IpAddr::to_canonical);
+    let first = it.next()?;
+    it.all(|a| a == first).then_some(first)
 }
 
 fn host_port(url: &str) -> Option<(String, u16)> {
@@ -193,10 +210,14 @@ pub fn load_fleet_config(
     let accounts = load_accounts(&root.join("docs/accounts.yaml"))
         .map_err(|e| format!("accounts.yaml: {e}"))?;
     let mut resolved: HashMap<AccountId, IpAddr> = HashMap::new();
+    let mut cache: HashMap<(String, u16), Option<IpAddr>> = HashMap::new();
     for acc in &accounts {
         if let Err(KillError::Unresolved(_)) = lane_of(acc, None) {
             if let Some((host, port)) = host_port(&acc.proxy_url) {
-                if let Some(ip) = resolve(&host, port) {
+                let ip = *cache
+                    .entry((host.clone(), port))
+                    .or_insert_with(|| resolve(&host, port));
+                if let Some(ip) = ip {
                     resolved.insert(acc.id.clone(), ip);
                 }
             }
@@ -239,6 +260,9 @@ pub fn run_loop<B: FleetBackend, W: std::io::Write>(
             },
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
             Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+        }
+        if let Err(e) = fleet.reconcile() {
+            say(out, &format!("error: {e}"))?;
         }
         heartbeat(fleet);
     }
@@ -296,6 +320,43 @@ mod tests {
         let cfg = load_fleet_config(dir, &|_, _| None).unwrap();
         let plan = FleetPlan::build(&cfg).unwrap();
         Fleet::start(plan, Null, Arc::new(ManualClock::new(1_000_000)), None).unwrap()
+    }
+
+    #[test]
+    fn only_a_single_distinct_address_counts_as_resolved() {
+        let a: IpAddr = "203.0.113.5".parse().unwrap();
+        let m: IpAddr = "::ffff:203.0.113.5".parse().unwrap();
+        let b: IpAddr = "203.0.113.6".parse().unwrap();
+        assert_eq!(single_address(&[a]), Some(a));
+        assert_eq!(
+            single_address(&[a, m]),
+            Some(a),
+            "mapped form is the same host"
+        );
+        assert_eq!(
+            single_address(&[a, b]),
+            None,
+            "round-robin host stays UNPROTECTED"
+        );
+        assert_eq!(single_address(&[]), None);
+    }
+
+    #[test]
+    fn each_proxy_host_is_resolved_once() {
+        let dir = std::env::temp_dir().join(format!("ipplane-dedup-{}", std::process::id()));
+        write_config(&dir, "socks5://proxy.example:1080");
+        let mut yaml = std::fs::read_to_string(dir.join("docs/accounts.yaml")).unwrap();
+        yaml.push_str("  - {id: acc_b, region: Us, locked_region: false, asn: 1, proxy_url: \"socks5://proxy.example:1080\"}\n  - {id: acc_c, region: Us, locked_region: false, asn: 1, proxy_url: \"socks5://proxy.example:1080\"}\n");
+        std::fs::write(dir.join("docs/accounts.yaml"), yaml).unwrap();
+        let calls = std::cell::Cell::new(0);
+        let cfg = load_fleet_config(&dir, &|_, _| {
+            calls.set(calls.get() + 1);
+            Some("203.0.113.9".parse().unwrap())
+        })
+        .unwrap();
+        assert_eq!(calls.get(), 1);
+        assert_eq!(cfg.resolved.len(), 3);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
