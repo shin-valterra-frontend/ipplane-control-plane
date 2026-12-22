@@ -13,10 +13,10 @@ function Ring({ pct }: { pct: number }) {
 }
 
 export function GlobalFleetHero({ s, onToggle }: { s: FleetSnapshot; onToggle(on: boolean): void }) {
-  const metric = (label: string, val: string, color?: string) => (
+  const metric = (label: string, val: string, color?: string, testId?: string) => (
     <div>
       <div className="label">{label}</div>
-      <div className="mono" style={{ fontSize: 14, color }}>{val}</div>
+      <div data-testid={testId} className="mono" style={{ fontSize: 14, color }}>{val}</div>
     </div>
   );
   return (
@@ -40,7 +40,7 @@ export function GlobalFleetHero({ s, onToggle }: { s: FleetSnapshot; onToggle(on
       <div style={{ display: "flex", gap: 28 }}>
         {metric(vi.online, String(s.online), "var(--healthy)")}
         {metric(vi.quarantined, String(s.quarantined), s.quarantined ? "var(--warning)" : undefined)}
-        {metric(vi.ping, `${s.pingMs}ms`)}
+        {metric(vi.ping, s.pingMs === null ? vi.unknown : `${s.pingMs}ms`, undefined, "ping")}
         {metric(vi.rules, `${s.rulesApplied}/${s.rulesTotal} ✓`)}
       </div>
     </section>

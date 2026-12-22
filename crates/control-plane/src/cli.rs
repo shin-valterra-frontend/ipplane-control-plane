@@ -127,6 +127,18 @@ pub fn execute<B: FleetBackend>(fleet: &mut Fleet<B>, cmd: &Command) -> Result<S
                 "paused": fleet.is_paused(),
                 "armed": fleet.armed(),
                 "groups": groups,
+                "accounts": fleet
+                    .account_details()
+                    .into_iter()
+                    .map(|a| {
+                        serde_json::json!({
+                            "id": a.id.0, "group": a.group, "region": a.region_code,
+                            "endpoint": a.endpoint, "ip": a.ip.map(|i| i.to_string()),
+                            "state": format!("{:?}", a.state), "blocked": a.lane_blocked,
+                            "locked": a.locked,
+                        })
+                    })
+                    .collect::<Vec<_>>(),
                 "dead": fleet
                     .dead_accounts()
                     .into_iter()
@@ -426,6 +438,17 @@ mod tests {
         let v: serde_json::Value =
             serde_json::from_str(&execute(&mut fleet, &Command::Snapshot).unwrap()).unwrap();
         assert_eq!(v["dead"][0]["id"], "acc_a");
+        let a = v["accounts"].as_array().unwrap();
+        assert_eq!(a.len(), 2);
+        let a0 = a.iter().find(|x| x["id"] == "acc_a").unwrap();
+        assert_eq!(a0["region"], "US");
+        assert_eq!(a0["endpoint"], "203.0.113.20:1080");
+        assert_eq!(a0["ip"], "203.0.113.20");
+        assert_eq!(a0["state"], "Failover");
+        assert_eq!(a0["blocked"], true);
+        let uk = a.iter().find(|x| x["id"] == "acc_uk_01").unwrap();
+        assert_eq!(uk["region"], "UK");
+        assert_eq!(uk["locked"], true);
         assert_eq!(v["dead"][0]["group"], "ungrouped");
         let _ = std::fs::remove_dir_all(&dir);
     }

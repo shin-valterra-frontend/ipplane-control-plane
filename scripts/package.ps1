@@ -14,7 +14,7 @@ New-Item -ItemType Directory -Force (Join-Path $dir "docs") | Out-Null
 Copy-Item target/release/ipplane.exe, target/release/ipplane-diag.exe $dir
 Copy-Item policy.toml, presets.toml $dir
 Copy-Item docs/accounts.yaml (Join-Path $dir "docs/accounts.yaml")
-Copy-Item docs/RUNBOOK.md, docs/wfp-safety.md (Join-Path $dir "docs")
+Copy-Item docs/RUNBOOK.md, docs/wfp-safety.md, docs/USER_GUIDE.md (Join-Path $dir "docs")
 Set-Content (Join-Path $dir "VERSION") $Version
 if ($WithGui) {
   Push-Location app

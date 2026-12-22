@@ -17,7 +17,7 @@ use std::path::PathBuf;
 use ipplane_control_plane::cli::{load_fleet_config, system_resolver};
 use ipplane_control_plane::fleet::{FleetConfig, FleetPlan};
 
-const USAGE: &str = "usage: ipplane <validate|plan|run|cleanup> [--root DIR] [--ttl-ms N] [--journal FILE] [--allow-issues] [--force]";
+const USAGE: &str = "usage: ipplane <validate|plan|run|cleanup> [--root DIR] [--ttl-ms N] [--journal FILE] [--allow-issues] [--force] [--headless]";
 
 #[derive(Debug, PartialEq, Eq)]
 struct Opts {
@@ -27,6 +27,7 @@ struct Opts {
     journal: Option<PathBuf>,
     allow_issues: bool,
     force: bool,
+    headless: bool,
 }
 
 fn parse_opts(args: &[String]) -> Result<Opts, String> {
@@ -42,6 +43,7 @@ fn parse_opts(args: &[String]) -> Result<Opts, String> {
         journal: None,
         allow_issues: false,
         force: false,
+        headless: false,
     };
     while let Some(a) = it.next() {
         match a.as_str() {
@@ -58,6 +60,7 @@ fn parse_opts(args: &[String]) -> Result<Opts, String> {
             }
             "--allow-issues" => o.allow_issues = true,
             "--force" => o.force = true,
+            "--headless" => o.headless = true,
             other => return Err(format!("unknown option `{other}`; {USAGE}")),
         }
     }
@@ -160,10 +163,18 @@ fn run(o: &Opts, plan: FleetPlan) -> i32 {
     };
     println!("ipplane: running {n} account(s); commands: status, log, signal, check, quit");
     let (tx, rx) = mpsc::channel();
+    let headless = o.headless;
     std::thread::spawn(move || {
         for line in std::io::stdin().lines().map_while(Result::ok) {
             if tx.send(line).is_err() {
                 break;
+            }
+        }
+        // `--headless` (Task Scheduler, `< nul`): stdin EOF must not trigger the rollback, so keep
+        // the sender alive and let the loop keep heartbeating until the process is stopped.
+        if headless {
+            loop {
+                std::thread::sleep(Duration::from_secs(3600));
             }
         }
     });
@@ -251,6 +262,12 @@ mod tests {
         assert_eq!(o.root, PathBuf::from("D:/cfg"));
         assert_eq!((o.ttl_ms, o.allow_issues, o.force), (9000, true, false));
         assert_eq!(o.journal, Some(PathBuf::from("j.wal")));
+    }
+
+    #[test]
+    fn headless_flag_is_parsed_and_off_by_default() {
+        assert!(parse_opts(&a(&["run", "--headless"])).unwrap().headless);
+        assert!(!parse_opts(&a(&["run"])).unwrap().headless);
     }
 
     #[test]

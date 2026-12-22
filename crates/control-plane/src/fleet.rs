@@ -252,6 +252,37 @@ pub struct StatusRow {
     pub probation_pct: Option<u8>,
 }
 
+/// One account as an operator sees it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AccountDetail {
+    pub id: AccountId,
+    pub group: String,
+    /// Two-letter region code (US, UK, CA, SG, JP, KR).
+    pub region_code: &'static str,
+    /// `host:port` of the proxy, credentials removed.
+    pub endpoint: String,
+    /// Resolved egress IP the lane kill would block, if known.
+    pub ip: Option<IpAddr>,
+    pub state: SessionState,
+    pub lane_blocked: bool,
+    pub locked: bool,
+}
+
+/// `host:port` of a proxy URL with any `user:pass@` removed (never show credentials).
+#[must_use]
+pub fn proxy_endpoint(url: &str) -> String {
+    let Some(rest) = url.split_once("://").map(|x| x.1) else {
+        return "?".to_owned();
+    };
+    let authority = rest.split(['/', '?']).next().unwrap_or("");
+    let hostport = authority.rsplit_once('@').map_or(authority, |x| x.1);
+    if hostport.is_empty() {
+        "?".to_owned()
+    } else {
+        hostport.to_owned()
+    }
+}
+
 /// Per-group summary (operator groups from `accounts.yaml`; `ungrouped` otherwise).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GroupRow {
@@ -382,6 +413,9 @@ impl<B: FleetBackend> Fleet<B> {
         self.log.push(format!("{}: {old:?} -> {new:?}", who.0));
         if let Some(st) = self.state.get_mut(who) {
             st.session = new;
+            // New evidence: a ramp earned under the old state does not carry over.
+            st.probation = None;
+            st.release_pending = false;
         }
         self.kill_lane_if_configured(who)?;
         self.update_pause();
@@ -637,6 +671,32 @@ impl<B: FleetBackend> Fleet<B> {
                         .clone()
                         .unwrap_or_else(|| "ungrouped".to_owned()),
                 )
+            })
+            .collect()
+    }
+
+    /// Every account with region, masked endpoint, lane IP and live state.
+    #[must_use]
+    pub fn account_details(&self) -> Vec<AccountDetail> {
+        self.plan
+            .entries
+            .iter()
+            .map(|e| {
+                let st = &self.state[&e.id];
+                AccountDetail {
+                    id: e.id.clone(),
+                    group: e
+                        .account
+                        .group
+                        .clone()
+                        .unwrap_or_else(|| "ungrouped".to_owned()),
+                    region_code: e.account.region.code(),
+                    endpoint: proxy_endpoint(&e.account.proxy_url),
+                    ip: e.lane.as_ref().map(|l| l.ip),
+                    state: st.session,
+                    lane_blocked: st.blocked,
+                    locked: e.locked,
+                }
             })
             .collect()
     }
@@ -1130,6 +1190,64 @@ mod tests {
             "retry succeeded"
         );
         assert!(!fleet.reconcile().unwrap(), "nothing left to repair");
+    }
+
+    #[test]
+    fn new_evidence_restarts_the_probation_ramp() {
+        let (mut fleet, _f, clock) = running();
+        fleet.on_signal(&id("acc_us_01"), &netfail()).unwrap(); // Failover
+        fleet
+            .on_check(&id("acc_us_01"), CheckResult::Clean)
+            .unwrap();
+        assert_eq!(row(&fleet.status(), "acc_us_01").probation_pct, Some(25));
+        clock.advance(1_000);
+        let hard = Signal::HardChallenge {
+            tier_hits: 2,
+            quorum: Quorum::TwoOfThree,
+        };
+        fleet.on_signal(&id("acc_us_01"), &hard).unwrap(); // Failover -> Quarantined
+        assert_eq!(
+            row(&fleet.status(), "acc_us_01").state,
+            SessionState::Quarantined
+        );
+        assert_eq!(
+            row(&fleet.status(), "acc_us_01").probation_pct,
+            None,
+            "ramp restarts after a worse state"
+        );
+    }
+
+    #[test]
+    fn account_details_expose_region_masked_endpoint_and_state() {
+        let (mut fleet, _f, _c) = running();
+        fleet.on_signal(&id("acc_us_01"), &netfail()).unwrap();
+        let d = fleet.account_details();
+        let us = d.iter().find(|a| a.id.0 == "acc_us_01").unwrap();
+        assert_eq!(us.region_code, "US");
+        assert_eq!(us.state, SessionState::Failover);
+        assert!(us.lane_blocked);
+        assert!(us.ip.is_some());
+        assert!(
+            !us.endpoint.contains('@'),
+            "no credentials: {}",
+            us.endpoint
+        );
+        let uk = d.iter().find(|a| a.id.0 == "acc_uk_01").unwrap();
+        assert_eq!(uk.region_code, "UK");
+        assert!(uk.locked);
+    }
+
+    #[test]
+    fn proxy_endpoint_strips_credentials() {
+        assert_eq!(
+            proxy_endpoint("socks5://user:p%40ss@203.0.113.5:1080/x"),
+            "203.0.113.5:1080"
+        );
+        assert_eq!(
+            proxy_endpoint("http://host.example:8080"),
+            "host.example:8080"
+        );
+        assert_eq!(proxy_endpoint("garbage"), "?");
     }
 
     #[test]

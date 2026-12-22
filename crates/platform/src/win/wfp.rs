@@ -503,7 +503,7 @@ mod sys {
             }
         }
 
-        fn add_sublayer(&self) -> Result<(), WfpError> {
+        fn add_sublayer_code(&self) -> u32 {
             let mut sl_name = wide("IppLane bypass");
             let sublayer = FWPM_SUBLAYER0 {
                 subLayerKey: sublayer_key(),
@@ -515,11 +515,25 @@ mod sys {
                 ..Default::default()
             };
             // SAFETY: `sublayer` and its name buffer outlive the call; no security descriptor.
-            let code = unsafe { FwpmSubLayerAdd0(self.handle, &sublayer, None) };
+            unsafe { FwpmSubLayerAdd0(self.handle, &sublayer, None) }
+        }
+
+        fn add_sublayer(&self) -> Result<(), WfpError> {
+            let code = self.add_sublayer_code();
             if code == FWP_E_ALREADY_EXISTS {
                 return Err(refused(
                     "install while another session owns the IppLane sublayer",
                 ));
+            }
+            check("FwpmSubLayerAdd0", code)
+        }
+
+        /// Make sure the sublayer exists for a session that already owns it (an external cleanup
+        /// may have deleted it under a running engine).
+        fn ensure_sublayer(&self) -> Result<(), WfpError> {
+            let code = self.add_sublayer_code();
+            if code == FWP_E_ALREADY_EXISTS {
+                return Ok(()); // this session owns it
             }
             check("FwpmSubLayerAdd0", code)
         }
@@ -578,6 +592,7 @@ mod sys {
                         check("FwpmFilterDeleteById0", code)?;
                     }
                 }
+                self.ensure_sublayer()?;
             } else {
                 self.add_sublayer()?;
             }

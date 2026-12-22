@@ -1,4 +1,4 @@
-import { Minus, X, Maximize2, Shield } from "lucide-react";
+import { HelpCircle, Minus, X, Maximize2, Shield } from "lucide-react";
 import type { FleetSnapshot } from "../api/types";
 import { vi } from "../i18n/vi";
 
@@ -7,9 +7,10 @@ interface Props {
   mini: boolean;
   onMini(v: boolean): void;
   onClose(): void;
+  onHelp(): void;
 }
 
-export function TopCapsule({ snapshot, mini, onMini, onClose }: Props) {
+export function TopCapsule({ snapshot, mini, onMini, onClose, onHelp }: Props) {
   const b = snapshot?.badges;
   if (mini) {
     return (
@@ -48,6 +49,7 @@ export function TopCapsule({ snapshot, mini, onMini, onClose }: Props) {
         </span>
         <span className="mono" style={{ fontSize: 9, color: "var(--text-3)" }}>{b?.tailscalePrefix}</span>
       </div>
+      <button className="icon-btn" aria-label={vi.help} onClick={onHelp}><HelpCircle size={14} /></button>
       <button className="icon-btn" aria-label={vi.minimize} onClick={() => onMini(true)}><Minus size={14} /></button>
       <button className="icon-btn" aria-label={vi.close} onClick={onClose}><X size={14} /></button>
     </div>

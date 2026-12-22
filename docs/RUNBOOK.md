@@ -49,6 +49,8 @@ Kiểm tra: `netsh wfp show filters` rồi tìm `ipplane`.
 
 ## Giao diện (GUI)
 
+Hướng dẫn vận hành ngắn (nạp nhiều quốc gia, kiểm tra trước khi chạy, xử lý cách ly): `docs/USER_GUIDE.md`, cũng có trong GUI qua nút `?`.
+
 Bản phát hành có `ipplane-gui.exe` cạnh `ipplane.exe`. **Chạy bằng quyền Administrator** (cần để cài rule WFP). Đặt `policy.toml`, `presets.toml`, `docs/accounts.yaml` cạnh file exe, hoặc đặt biến `IPPLANE_ROOT` trỏ tới thư mục đó.
 
 Nhóm tài khoản: thêm trường tùy chọn `group` vào từng tài khoản trong `docs/accounts.yaml`, ví dụ `group: ig`, `group: fb`. Nhóm tên `muse` hiện ở khối MUSE A.I.; các nhóm khác hiện thành từng dòng ở khối Social; tài khoản không có nhóm vào `ungrouped`.
@@ -64,6 +66,8 @@ Chạy thử giao diện không đụng WFP: `cd app; npm ci; npm run dev` (dùn
 
 Giới hạn đã biết:
 - Chặn toàn bộ lưu lượng tài khoản (BLOCK toàn cục) chưa có trong backend nên bị từ chối; chỉ có khóa theo từng làn.
-- Ping và thông lượng chưa có nguồn đo thật (hiển thị 0); chưa có thăm dò sức khỏe tự động (tín hiệu vào qua stdin hoặc GUI).
+- Ping là độ trễ TCP-connect trung vị tới các proxy (đo mỗi 30 giây, từ máy chạy GUI, không đi qua làn); hiện `—` nếu không đo được. Thông lượng chưa có nguồn đo (hiện `—`). Chưa có thăm dò sức khỏe tự động.
+- `region` là nước bạn khai báo, IppLane không tự tra quốc gia thật của IP.
+- `Đồng bộ preset` khởi động lại engine: tài khoản đang chết vẫn giữ trạng thái chết (làn bị chặn lại ngay), nhưng tiến độ ramp probation bị đặt lại.
 - Chưa có trình cài đặt/Windows Service; `ipplane-gui.exe` là một file chạy trực tiếp.
 - Hoàn tác 1 chạm trong GUI chỉ đảo được công tắc đội; các thao tác khác do engine tự hoàn tác khi dừng.

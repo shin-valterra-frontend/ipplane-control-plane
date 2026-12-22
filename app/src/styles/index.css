@@ -21,7 +21,7 @@ button { font: inherit; color: inherit; cursor: pointer; }
 button:focus-visible { outline: 1px solid var(--cyan); outline-offset: 1px; }
 
 .window {
-  width: 680px; height: 920px; box-sizing: border-box; overflow: hidden;
+  width: 680px; height: 920px; box-sizing: border-box; overflow-x: hidden; overflow-y: auto;
   border-radius: 16px; border: 1px solid var(--window-border);
   background: radial-gradient(circle at 100% 0%, #13222B, transparent 45%), var(--canvas-bg);
   padding: 16px; display: flex; flex-direction: column; gap: 12px;
@@ -40,3 +40,7 @@ button:focus-visible { outline: 1px solid var(--cyan); outline-offset: 1px; }
 .icon-btn { width: 28px; height: 28px; border-radius: 6px; background: transparent; border: 0;
   display: inline-flex; align-items: center; justify-content: center; color: var(--text-2); }
 .icon-btn:hover { background: var(--elevated-pill); }
+
+.window::-webkit-scrollbar { width: 6px; }
+.window::-webkit-scrollbar-thumb { background: var(--border-strong); border-radius: 3px; }
+.window > * { flex-shrink: 0; }
