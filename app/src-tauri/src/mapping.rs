@@ -83,7 +83,7 @@ pub fn to_ui(i: &Inputs) -> Value {
         })).collect::<Vec<_>>(),
         "rulesApplied": if i.running { i.rules_total } else { 0 },
         "rulesTotal": i.rules_total,
-        "badges": { "f4Island": true, "wfpActive": i.running && i.armed, "tailscaleV6": true,
+        "badges": { "backend": if cfg!(target_os = "macos") { "PF" } else { "WFP" }, "f4Island": true, "wfpActive": i.running && i.armed, "tailscaleV6": true,
                     "tailscalePrefix": "fd7a:115c:a1e0::/48" },
         "muse": { "healthy": m_ok, "total": m_total, "batch": "Muse-100-Batch",
                   "batches": ["Muse-100-Batch"] },

@@ -57,7 +57,13 @@ fn root() -> PathBuf {
     std::env::var_os("IPPLANE_ROOT").map_or_else(exe_dir, PathBuf::from)
 }
 
+/// `ipplane.exe` on Windows, `ipplane` elsewhere.
 fn tool(name: &str) -> PathBuf {
+    let name = if cfg!(windows) {
+        format!("{name}.exe")
+    } else {
+        name.to_owned()
+    };
     let dir = std::env::var_os("IPPLANE_BIN").map_or_else(exe_dir, PathBuf::from);
     dir.join(name)
 }
@@ -211,7 +217,7 @@ fn dry_run(action: Value) -> Result<Value, String> {
 fn start(st: &AppState) -> Result<(), String> {
     let mut g = st.engine.lock().map_err(|e| e.to_string())?;
     if g.is_none() {
-        *g = Some(Engine::spawn(&tool("ipplane.exe"), &root())?);
+        *g = Some(Engine::spawn(&tool("ipplane"), &root())?);
     }
     Ok(())
 }
@@ -282,8 +288,15 @@ fn apply(st: tauri::State<AppState>, action: Value) -> Result<(), String> {
         }
         "wfpCleanup" => {
             stop(&st)?;
-            let status = std::process::Command::new(tool("ipplane-diag.exe"))
-                .args(["--wfp-cleanup", "--force"])
+            let status = std::process::Command::new(tool("ipplane-diag"))
+                .args([
+                    if cfg!(target_os = "macos") {
+                        "--pf-cleanup"
+                    } else {
+                        "--wfp-cleanup"
+                    },
+                    "--force",
+                ])
                 .status()
                 .map_err(|e| e.to_string())?;
             if status.success() {

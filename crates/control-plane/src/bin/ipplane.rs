@@ -124,15 +124,21 @@ fn real_main(args: &[String]) -> i32 {
     }
 }
 
-#[cfg(windows)]
-fn run(o: &Opts, plan: FleetPlan) -> i32 {
+/// Start the fleet on `backend` and drive it from stdin until `quit`/EOF (or forever with
+/// `--headless`), renewing the dead-man lease through `heartbeat`, then roll everything back.
+#[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
+fn run_fleet<B: ipplane_control_plane::fleet::FleetBackend>(
+    o: &Opts,
+    plan: FleetPlan,
+    backend: B,
+    clock: std::sync::Arc<ipplane_domain::clock::MonotonicClock>,
+    mut heartbeat: impl FnMut(&ipplane_control_plane::fleet::Fleet<B>),
+) -> i32 {
     use std::sync::mpsc;
-    use std::sync::Arc;
     use std::time::Duration;
 
     use ipplane_control_plane::cli::run_loop;
-    use ipplane_control_plane::fleet::{Fleet, WfpFleetBackend};
-    use ipplane_domain::clock::MonotonicClock;
+    use ipplane_control_plane::fleet::Fleet;
     use ipplane_domain::journal::Journal;
 
     let journal = match &o.journal {
@@ -144,14 +150,6 @@ fn run(o: &Opts, plan: FleetPlan) -> i32 {
             }
         },
         None => None,
-    };
-    let clock = Arc::new(MonotonicClock::new());
-    let backend = match WfpFleetBackend::new(clock.clone(), o.ttl_ms) {
-        Ok(b) => b,
-        Err(e) => {
-            eprintln!("ipplane: {e}");
-            return 1;
-        }
     };
     let n = plan.entries.len();
     let mut fleet = match Fleet::start(plan, backend, clock, journal) {
@@ -180,26 +178,57 @@ fn run(o: &Opts, plan: FleetPlan) -> i32 {
     });
     let tick = Duration::from_millis((o.ttl_ms / 3).max(1));
     let mut out = std::io::stdout();
-    match run_loop(
-        &mut fleet,
-        &rx,
-        tick,
-        &mut |f| f.backend().heartbeat(),
-        &mut out,
-    ) {
+    match run_loop(&mut fleet, &rx, tick, &mut |f| heartbeat(f), &mut out) {
         Ok(()) => 0,
         Err(e) => {
             eprintln!(
-                "ipplane: rollback failed: {e}; stop this process to let Windows remove the rules"
+                "ipplane: rollback failed: {e}; stop this process to let the OS remove the rules (or run `ipplane cleanup --force`)"
             );
             1
         }
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(windows)]
+fn run(o: &Opts, plan: FleetPlan) -> i32 {
+    use std::sync::Arc;
+
+    use ipplane_control_plane::fleet::WfpFleetBackend;
+    use ipplane_domain::clock::MonotonicClock;
+
+    let clock = Arc::new(MonotonicClock::new());
+    let backend = match WfpFleetBackend::new(clock.clone(), o.ttl_ms) {
+        Ok(b) => b,
+        Err(e) => {
+            eprintln!("ipplane: {e}");
+            return 1;
+        }
+    };
+    run_fleet(o, plan, backend, clock, |f| f.backend().heartbeat())
+}
+
+#[cfg(target_os = "macos")]
+fn run(o: &Opts, plan: FleetPlan) -> i32 {
+    use std::sync::Arc;
+
+    use ipplane_control_plane::fleet::PfFleetBackend;
+    use ipplane_domain::clock::MonotonicClock;
+
+    let backend = match PfFleetBackend::system(o.ttl_ms) {
+        Ok(b) => b,
+        Err(e) => {
+            eprintln!("ipplane: {e}");
+            return 1;
+        }
+    };
+    run_fleet(o, plan, backend, Arc::new(MonotonicClock::new()), |f| {
+        f.backend().heartbeat()
+    })
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 fn run(_: &Opts, _: FleetPlan) -> i32 {
-    eprintln!("ipplane: `run` needs Windows (WFP backend)");
+    eprintln!("ipplane: `run` needs Windows (WFP) or macOS (pf)");
     1
 }
 
@@ -222,7 +251,26 @@ fn cleanup(o: &Opts) -> i32 {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+fn cleanup(o: &Opts) -> i32 {
+    use ipplane_platform::pf::{PfEngine, SysRunner, ANCHOR};
+    if !o.force {
+        eprintln!("ipplane: cleanup also removes the rules of a running ipplane; stop it first, then pass --force");
+        return 1;
+    }
+    match PfEngine::new(SysRunner, ANCHOR).remove_all() {
+        Ok(n) => {
+            println!("cleanup: removed {n} IppLane pf rule(s)");
+            0
+        }
+        Err(e) => {
+            eprintln!("ipplane: cleanup failed (run with sudo?): {e}");
+            1
+        }
+    }
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 fn cleanup(o: &Opts) -> i32 {
     if !o.force {
         eprintln!("ipplane: cleanup needs --force");
@@ -232,8 +280,56 @@ fn cleanup(o: &Opts) -> i32 {
     1
 }
 
+/// `ipplane pf-watchdog --ttl-ms N [--anchor A]` (internal, started by `ipplane run` on macOS):
+/// every line on stdin is a heartbeat; on silence or EOF it flushes the pf anchor and exits, so a
+/// crashed or frozen `ipplane run` cannot leave a BLOCK behind.
+fn parse_watchdog_args(args: &[String]) -> Result<(u64, String), String> {
+    let mut ttl = None;
+    let mut anchor = ipplane_platform::pf::ANCHOR.to_owned();
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--ttl-ms" => {
+                ttl = it
+                    .next()
+                    .and_then(|v| v.parse::<u64>().ok())
+                    .filter(|v| *v > 0)
+            }
+            "--anchor" => anchor = it.next().ok_or("--anchor needs a value")?.clone(),
+            other => return Err(format!("unknown option `{other}`")),
+        }
+    }
+    Ok((ttl.ok_or("--ttl-ms needs a positive number")?, anchor))
+}
+
+fn pf_watchdog(args: &[String]) -> i32 {
+    use ipplane_platform::pf::{watch, Runner, SysRunner};
+    let (ttl_ms, anchor) = match parse_watchdog_args(args) {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!("ipplane pf-watchdog: {e}");
+            return 1;
+        }
+    };
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for _ in std::io::stdin().lines().map_while(Result::ok) {
+            if tx.send(()).is_err() {
+                break;
+            }
+        }
+    });
+    watch(&rx, std::time::Duration::from_millis(ttl_ms), || {
+        let _ = SysRunner.pfctl(&["-a", &anchor, "-F", "all"], None);
+    });
+    0
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some("pf-watchdog") {
+        std::process::exit(pf_watchdog(&args[1..]));
+    }
     std::process::exit(real_main(&args));
 }
 
@@ -262,6 +358,21 @@ mod tests {
         assert_eq!(o.root, PathBuf::from("D:/cfg"));
         assert_eq!((o.ttl_ms, o.allow_issues, o.force), (9000, true, false));
         assert_eq!(o.journal, Some(PathBuf::from("j.wal")));
+    }
+
+    #[test]
+    fn watchdog_args() {
+        assert_eq!(
+            parse_watchdog_args(&a(&["--ttl-ms", "3000", "--anchor", "x/y"])).unwrap(),
+            (3000, "x/y".to_owned())
+        );
+        assert_eq!(
+            parse_watchdog_args(&a(&["--ttl-ms", "5"])).unwrap().1,
+            ipplane_platform::pf::ANCHOR
+        );
+        assert!(parse_watchdog_args(&a(&[])).is_err());
+        assert!(parse_watchdog_args(&a(&["--ttl-ms", "0"])).is_err());
+        assert!(parse_watchdog_args(&a(&["--bogus"])).is_err());
     }
 
     #[test]

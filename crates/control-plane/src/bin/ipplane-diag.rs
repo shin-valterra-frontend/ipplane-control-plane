@@ -1,7 +1,8 @@
 //! `ipplane-diag` (Wave 1.1): read-only diagnostic. Loads `policy.toml` and `docs/accounts.yaml`,
 //! runs the tag sweep against the backend, and prints the guards in force.
 //!
-//! Usage: `ipplane-diag [REPO_ROOT]` (default `.`), or `ipplane-diag --wfp-cleanup --force`
+//! Usage: `ipplane-diag [REPO_ROOT]` (default `.`), `ipplane-diag --pf-cleanup --force` (macOS),
+//! or `ipplane-diag --wfp-cleanup --force`
 //! (Windows, elevated) to delete any IppLane WFP filters left behind. `--force` is required
 //! because cleanup also removes filters of a running IppLane instance.
 
@@ -71,11 +72,15 @@ fn run(root: &Path) -> Result<String, String> {
 enum Mode {
     Report(String),
     WfpCleanup { force: bool },
+    PfCleanup { force: bool },
 }
 
 fn parse_args(args: &[String]) -> Mode {
     match args.first().map(String::as_str) {
         Some("--wfp-cleanup") => Mode::WfpCleanup {
+            force: args.iter().any(|a| a == "--force"),
+        },
+        Some("--pf-cleanup") => Mode::PfCleanup {
             force: args.iter().any(|a| a == "--force"),
         },
         Some(root) => Mode::Report(root.to_owned()),
@@ -106,11 +111,26 @@ fn wfp_cleanup(force: bool) -> Result<String, String> {
     Err("--wfp-cleanup is only available on Windows".into())
 }
 
+/// macOS: flush IppLane's pf anchor (needs root; also stops a running ipplane's rules).
+fn pf_cleanup(force: bool) -> Result<String, String> {
+    use ipplane_platform::pf::{PfEngine, SysRunner, ANCHOR};
+    if !force {
+        return Err(CLEANUP_NEEDS_FORCE.replace("--wfp-cleanup", "--pf-cleanup"));
+    }
+    let n = PfEngine::new(SysRunner, ANCHOR)
+        .remove_all()
+        .map_err(|e| e.to_string())?;
+    Ok(format!(
+        "pf cleanup: removed {n} IppLane rule(s) from the {ANCHOR} anchor\n"
+    ))
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let result = match parse_args(&args) {
         Mode::Report(root) => run(Path::new(&root)),
         Mode::WfpCleanup { force } => wfp_cleanup(force),
+        Mode::PfCleanup { force } => pf_cleanup(force),
     };
     match result {
         Ok(report) => print!("{report}"),
@@ -128,6 +148,19 @@ mod tests {
 
     fn accounts() -> Vec<Account> {
         parse_accounts(include_str!("../../../../docs/accounts.yaml")).unwrap()
+    }
+
+    #[test]
+    fn pf_cleanup_flag_is_parsed_and_needs_force() {
+        assert_eq!(
+            parse_args(&["--pf-cleanup".into(), "--force".into()]),
+            Mode::PfCleanup { force: true }
+        );
+        assert_eq!(
+            parse_args(&["--pf-cleanup".into()]),
+            Mode::PfCleanup { force: false }
+        );
+        assert!(pf_cleanup(false).unwrap_err().contains("--pf-cleanup"));
     }
 
     #[test]

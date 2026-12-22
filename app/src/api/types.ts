@@ -39,6 +39,8 @@ export interface FleetSnapshot {
   rulesApplied: number;
   rulesTotal: number;
   badges: {
+    /** Enforcement backend: WFP (Windows) or PF (macOS). */
+    backend?: string;
     f4Island: boolean;
     wfpActive: boolean;
     tailscaleV6: boolean;

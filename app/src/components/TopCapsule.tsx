@@ -40,7 +40,7 @@ export function TopCapsule({ snapshot, mini, onMini, onClose, onHelp }: Props) {
       <span className="pill mono">{b?.f4Island ? "F4 · UK ISLAND" : "F4 · —"}</span>
       <span className="pill mono">
         <span className="dot" style={{ background: b?.wfpActive ? "var(--healthy)" : "var(--danger)" }} />
-        WFP ACTIVE
+        {b?.backend ?? "WFP"} ACTIVE
       </span>
       <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-end" }}>
         <span className="pill mono">

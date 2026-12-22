@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+# Build and package the macOS release: dist/ipplane-<version>-macos-<arch>.tar.gz (+ SHA256SUMS).
+# Usage: bash scripts/package.sh [version]        WITH_GUI=1 adds ipplane-gui (Tauri, unverified on real Macs)
+set -euo pipefail
+cd "$(dirname "$0")/.."
+VERSION="${1:-0.1.0}"
+ARCH="$(uname -m)"   # arm64 on Apple silicon
+NAME="ipplane-${VERSION}-macos-${ARCH}"
+DIR="dist/${NAME}"
+
+cargo build --release -p ipplane-control-plane --bins
+
+rm -rf "$DIR"
+mkdir -p "$DIR/docs"
+cp target/release/ipplane target/release/ipplane-diag "$DIR/"
+cp policy.toml presets.toml "$DIR/"
+cp docs/accounts.yaml "$DIR/docs/accounts.yaml"
+cp docs/RUNBOOK.md docs/RUNBOOK-macos.md docs/wfp-safety.md docs/USER_GUIDE.md "$DIR/docs/"
+echo "$VERSION" > "$DIR/VERSION"
+
+if [ "${WITH_GUI:-0}" = "1" ]; then
+  (cd app && npm ci && npm run tauri -- build --no-bundle)
+  cp app/src-tauri/target/release/ipplane-app "$DIR/ipplane-gui"
+fi
+
+# Self-test the packaged binary on a clean config (IP-literal proxies, nothing touches the network).
+TMP="$(mktemp -d)"
+mkdir -p "$TMP/docs"
+cp "$DIR/policy.toml" "$DIR/presets.toml" "$TMP/"
+cat > "$TMP/docs/accounts.yaml" <<'YAML'
+accounts:
+  - {id: t_us_01, region: Us, locked_region: false, asn: 1, proxy_url: "socks5://203.0.113.1:1080"}
+  - {id: acc_uk_01, region: Uk, locked_region: true, asn: 5089, proxy_url: "socks5://203.0.113.2:1080"}
+YAML
+"$DIR/ipplane" validate --root "$TMP"
+rm -rf "$TMP"
+
+(cd "$DIR" && find . -type f ! -name SHA256SUMS.txt | sed 's|^\./||' | sort | xargs shasum -a 256 > SHA256SUMS.txt)
+tar -C dist -czf "dist/${NAME}.tar.gz" "$NAME"
+echo "packaged: dist/${NAME}.tar.gz"
