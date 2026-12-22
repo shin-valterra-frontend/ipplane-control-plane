@@ -16,6 +16,9 @@ use crate::fleet::FleetPlan;
 /// File name looked up next to `policy.toml`.
 pub const DB_FILE: &str = "GeoLite2-Country.mmdb";
 
+/// The DB-IP Lite Country database the installer ships (CC BY, see `assets/geo/ATTRIBUTION.txt`).
+pub const BUNDLED_DB_FILE: &str = "dbip-country-lite.mmdb";
+
 /// Anything that can name the country of an IP (ISO 3166-1 alpha-2, upper case).
 pub trait CountryLookup {
     fn country(&self, ip: IpAddr) -> Option<String>;
@@ -164,14 +167,20 @@ impl GeoDb {
     /// Look for `GeoLite2-Country.mmdb` under `root`.
     #[must_use]
     pub fn load_from_root(root: &Path) -> Self {
-        let file = root.join(DB_FILE);
-        if !file.exists() {
-            return Self::Missing;
+        // GeoLite2 wins when the operator placed it; otherwise the DB-IP Lite file that the
+        // installer ships. A broken first choice falls back to the second instead of failing.
+        let mut broken = None;
+        for name in [DB_FILE, BUNDLED_DB_FILE] {
+            let file = root.join(name);
+            if !file.exists() {
+                continue;
+            }
+            match MmdbDb::open(&file) {
+                Ok(db) => return Self::Loaded(db),
+                Err(e) => broken = Some(e.to_string()),
+            }
         }
-        match MmdbDb::open(&file) {
-            Ok(db) => Self::Loaded(db),
-            Err(e) => Self::Broken(e.to_string()),
-        }
+        broken.map_or(Self::Missing, Self::Broken)
     }
 
     /// `loaded`, `missing` or `broken` for the UI.
@@ -479,6 +488,22 @@ pub(crate) mod testdb {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_shipped_dbip_file_is_a_valid_database_and_loads_as_the_fallback() {
+        let f = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/geo/dbip-country-lite.mmdb");
+        let db = MmdbDb::open(&f).expect("bundled DB-IP file opens");
+        assert_eq!(db.country("8.8.8.8".parse().unwrap()).as_deref(), Some("US"));
+        assert_eq!(db.country("1.1.1.1".parse().unwrap()).is_some(), true);
+        let d = tempfile::tempdir().unwrap();
+        assert!(matches!(GeoDb::load_from_root(d.path()), GeoDb::Missing));
+        std::fs::copy(&f, d.path().join(BUNDLED_DB_FILE)).unwrap();
+        assert_eq!(GeoDb::load_from_root(d.path()).status(), "loaded");
+        // a broken GeoLite2 file does not hide the bundled one
+        std::fs::write(d.path().join(DB_FILE), b"not a database").unwrap();
+        assert_eq!(GeoDb::load_from_root(d.path()).status(), "loaded");
+    }
+
     use crate::fleet::FleetConfig;
     use crate::policy_loader::{parse_policy, parse_presets};
     use ipplane_domain::accounts_loader::parse_accounts;

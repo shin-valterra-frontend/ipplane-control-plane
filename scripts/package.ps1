@@ -16,6 +16,7 @@ Copy-Item policy.toml, presets.toml $dir
 Copy-Item docs/accounts.yaml (Join-Path $dir "docs/accounts.yaml")
 New-Item -ItemType Directory -Force (Join-Path $dir "presets") | Out-Null
 Copy-Item presets/*.yaml (Join-Path $dir "presets")
+Copy-Item assets/geo/dbip-country-lite.mmdb, assets/geo/ATTRIBUTION.txt $dir
 Copy-Item docs/RUNBOOK.md, docs/wfp-safety.md, docs/USER_GUIDE.md, docs/proxy-pool.example.yaml (Join-Path $dir "docs")
 Set-Content (Join-Path $dir "VERSION") $Version
 $setup = $null

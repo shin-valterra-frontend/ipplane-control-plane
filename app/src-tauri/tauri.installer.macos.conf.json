@@ -9,6 +9,8 @@
       "../../target/release/ipplane-diag": "ipplane-diag",
       "../../policy.toml": "defaults/policy.toml",
       "../../presets.toml": "defaults/presets.toml",
+      "../../assets/geo/dbip-country-lite.mmdb": "defaults/dbip-country-lite.mmdb",
+      "../../assets/geo/ATTRIBUTION.txt": "defaults/ATTRIBUTION-geoip.txt",
       "../../docs/accounts.yaml": "defaults/docs/accounts.yaml",
       "../../docs/proxy-pool.example.yaml": "defaults/docs/proxy-pool.example.yaml",
       "../../presets/us.yaml": "defaults/presets/us.yaml",

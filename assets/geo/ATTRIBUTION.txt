@@ -1,0 +1,13 @@
+IP Geolocation by DB-IP (https://db-ip.com)
+
+dbip-country-lite.mmdb is the "IP to Country Lite" database from DB-IP.com,
+release 2026-12, distributed unmodified. DB-IP states on
+https://db-ip.com/db/ip-to-country-lite that the Lite databases are
+"distributed under the Creative Commons Attribution License" (CC BY).
+Attribution is required: keep this notice and the link above wherever the
+database is redistributed or its results are shown (IppLane shows it in the
+Help dialog and in the installer's documentation).
+
+IppLane reads it offline to name the country of a proxy IP. Replace it with a
+newer monthly release from https://db-ip.com/db/download/ip-to-country-lite
+(same file name) or with MaxMind's GeoLite2-Country.mmdb, which takes precedence.

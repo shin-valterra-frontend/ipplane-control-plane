@@ -532,7 +532,8 @@ fn enrich_geo(st: &AppState, rows: &mut [AccountRow]) -> &'static str {
     let Ok(mut geo) = st.geo.lock() else {
         return "missing";
     };
-    if geo.inner().status() != "loaded" && root().join(ipplane_control_plane::geo::DB_FILE).exists()
+    if geo.inner().status() != "loaded" && (root().join(ipplane_control_plane::geo::DB_FILE).exists()
+            || root().join(ipplane_control_plane::geo::BUNDLED_DB_FILE).exists())
     {
         *geo = CachedLookup::new(GeoDb::load_from_root(&root()));
     }
