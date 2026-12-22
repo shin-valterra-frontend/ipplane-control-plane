@@ -144,3 +144,10 @@ Thêm `crates/control-plane/src/policy_loader.rs` (file `.rs` bổ sung thứ ha
 - Không cài filter BLOCK nào — để dành cho #8 Kill Switch.
 - Review độc lập → đã sửa: `WfpEngine` bỏ `Sync`; media ở lớp accept khớp **local port**; `install` chỉ trên session động, một lần mỗi session, và từ chối khi session khác đang giữ sublayer; cleanup chạy trong transaction; `--wfp-cleanup` bắt buộc `--force`.
 - Hoãn (trước #8 Kill Switch): `#![deny(unsafe_code)]` + `allow` riêng cho `mod sys`; test SAFETY quét đệ quy và cả `unsafe fn`; bypass IPv6 của Tailscale (`fd7a:115c:a1e0::/48`); PERMIT mềm không thắng BLOCK của sublayer khác (Defender/VPN khác) — cần ghi tài liệu; smoke test mới kiểm cài/gỡ, chưa kiểm traffic thật khớp rule.
+
+## Phụ lục — Trước Kill Switch (nhánh `wave2-plus/pre-killswitch`)
+
+- `platform` trên Windows: `deny(unsafe_code)`, chỉ `mod sys` trong `win/wfp.rs` có `allow`; test F1 kiểm lint + `// SAFETY:` quét đệ quy.
+- Bypass IPv6 Tailscale `fd7a:115c:a1e0::/48`: `Cidr` dual-stack, WFP lớp V6, media phủ 4 lớp. `policy.toml` thêm range này (lệch bảng spec §4, Shin yêu cầu).
+- `docs/wfp-safety.md`: cơ chế phân xử sublayer PERMIT/BLOCK + luật cho #8. Phần "hard/soft permit" ghi rõ là **chưa xác minh**.
+- `WfpAction {Permit, Block}`: planner bypass chỉ sinh Permit; smoke test traffic thật (loopback) chạy trên CI Windows.

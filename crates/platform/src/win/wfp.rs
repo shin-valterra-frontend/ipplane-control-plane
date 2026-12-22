@@ -65,7 +65,15 @@ pub enum WfpMatch {
     },
 }
 
-/// One PERMIT filter to install. Pure data: built and tested on every platform.
+/// What a matching connection gets. Bypass planning only ever produces `Permit`; `Block` exists
+/// for #8 Kill Switch and for the real-traffic smoke test.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WfpAction {
+    Permit,
+    Block,
+}
+
+/// One filter to install. Pure data: built and tested on every platform.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WfpFilterSpec {
     /// Display name: `<ipplane tag>@<connect|accept>`.
@@ -74,6 +82,7 @@ pub struct WfpFilterSpec {
     pub matcher: WfpMatch,
     /// `FWP_UINT8` weight inside the IppLane sublayer (0..=15, higher wins).
     pub weight: u8,
+    pub action: WfpAction,
 }
 
 fn weight_of(p: FilterPriority) -> u8 {
@@ -170,6 +179,7 @@ pub fn filter_specs(bypass: &BypassSet) -> Vec<WfpFilterSpec> {
                 layer,
                 matcher,
                 weight: *weight,
+                action: WfpAction::Permit,
             });
         }
     }
@@ -223,9 +233,9 @@ mod sys {
         FWPM_CONDITION_IP_REMOTE_PORT, FWPM_DISPLAY_DATA0, FWPM_FILTER0, FWPM_FILTER_CONDITION0,
         FWPM_LAYER_ALE_AUTH_CONNECT_V4, FWPM_LAYER_ALE_AUTH_CONNECT_V6,
         FWPM_LAYER_ALE_AUTH_RECV_ACCEPT_V4, FWPM_LAYER_ALE_AUTH_RECV_ACCEPT_V6, FWPM_SESSION0,
-        FWPM_SESSION_FLAG_DYNAMIC, FWPM_SUBLAYER0, FWP_ACTION_PERMIT, FWP_CONDITION_VALUE0,
-        FWP_CONDITION_VALUE0_0, FWP_MATCH_EQUAL, FWP_UINT16, FWP_UINT8, FWP_V4_ADDR_AND_MASK,
-        FWP_V4_ADDR_MASK, FWP_VALUE0, FWP_VALUE0_0,
+        FWPM_SESSION_FLAG_DYNAMIC, FWPM_SUBLAYER0, FWP_ACTION_BLOCK, FWP_ACTION_PERMIT,
+        FWP_CONDITION_VALUE0, FWP_CONDITION_VALUE0_0, FWP_MATCH_EQUAL, FWP_UINT16, FWP_UINT8,
+        FWP_V4_ADDR_AND_MASK, FWP_V4_ADDR_MASK, FWP_VALUE0, FWP_VALUE0_0,
     };
     use windows::Win32::NetworkManagement::WindowsFilteringPlatform::{
         FWP_V6_ADDR_AND_MASK, FWP_V6_ADDR_MASK,
@@ -233,7 +243,8 @@ mod sys {
     use windows::Win32::System::Rpc::RPC_C_AUTHN_WINNT;
 
     use super::{
-        rules_from_names, PortSide, WfpFilterSpec, WfpLayer, WfpMatch, IPPLANE_SUBLAYER_GUID,
+        rules_from_names, PortSide, WfpAction, WfpFilterSpec, WfpLayer, WfpMatch,
+        IPPLANE_SUBLAYER_GUID,
     };
     use crate::PlatformBackend;
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -343,7 +354,7 @@ mod sys {
             Self::open(0)
         }
 
-        /// Install `specs` as PERMIT filters in a new IppLane sublayer, atomically. Allowed once
+        /// Install `specs` in a new IppLane sublayer, atomically. Allowed once
         /// per session, only on a dynamic session, and only while no other session owns the
         /// IppLane sublayer, so filters can never outlive their owner or be duplicated.
         ///
@@ -490,7 +501,10 @@ mod sys {
                 numFilterConditions: u32::try_from(conds.len()).expect("1 or 2 conditions"),
                 filterCondition: conds.as_mut_ptr(),
                 action: FWPM_ACTION0 {
-                    r#type: FWP_ACTION_PERMIT,
+                    r#type: match spec.action {
+                        WfpAction::Permit => FWP_ACTION_PERMIT,
+                        WfpAction::Block => FWP_ACTION_BLOCK,
+                    },
                     ..Default::default()
                 },
                 ..Default::default()
@@ -850,5 +864,21 @@ mod tests {
         got.sort_by(|a, b| a.tag.cmp(&b.tag));
         want.sort_by(|a, b| a.tag.cmp(&b.tag));
         assert_eq!(got, want);
+    }
+
+    #[test]
+    fn bypass_specs_are_all_permit() {
+        assert!(filter_specs(&bypass_v6())
+            .iter()
+            .all(|s| s.action == WfpAction::Permit));
+    }
+
+    #[test]
+    fn permit_outweighs_account_block() {
+        // #8 relies on this: Account-plane blocks must sit below every bypass PERMIT.
+        let max_block = weight_of(FilterPriority::Account);
+        assert!(filter_specs(&bypass_v6())
+            .iter()
+            .all(|s| s.weight > max_block));
     }
 }

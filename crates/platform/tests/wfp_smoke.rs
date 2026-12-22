@@ -129,4 +129,65 @@ mod smoke {
         );
         assert_eq!(first.list_ipplane_filters().unwrap().len(), specs.len());
     }
+
+    /// Real traffic: a BLOCK on a loopback port stops connections, a higher-weight PERMIT in the
+    /// same sublayer lets them through, and closing the dynamic session restores everything.
+    #[test]
+    fn real_traffic_follows_permit_over_block() {
+        use ipplane_platform::win::wfp::{PortSide, WfpAction, WfpFilterSpec, WfpLayer, WfpMatch};
+        use std::net::{TcpListener, TcpStream};
+        use std::time::Duration;
+
+        if !enabled() {
+            return;
+        }
+        let _g = SERIAL
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let can_connect = || TcpStream::connect_timeout(&addr, Duration::from_secs(2)).is_ok();
+
+        let block = WfpFilterSpec {
+            name: "ipplane-acct-smoke-block".into(),
+            layer: WfpLayer::AuthConnectV4,
+            matcher: WfpMatch::ProtoPort {
+                proto: 6,
+                port: addr.port(),
+                side: PortSide::Remote,
+            },
+            weight: 8,
+            action: WfpAction::Block,
+        };
+        let permit = WfpFilterSpec {
+            name: "ipplane-ctl-smoke-permit".into(),
+            layer: WfpLayer::AuthConnectV4,
+            matcher: WfpMatch::RemoteV4 {
+                addr: 0x7F00_0000,
+                mask: 0xFF00_0000,
+            },
+            weight: 15,
+            action: WfpAction::Permit,
+        };
+
+        assert!(can_connect(), "baseline loopback connect must work");
+        {
+            let engine = WfpEngine::open_dynamic().unwrap();
+            engine.install(std::slice::from_ref(&block)).unwrap();
+            assert!(!can_connect(), "BLOCK must stop the loopback connection");
+        }
+        assert!(
+            can_connect(),
+            "closing the dynamic session must remove the BLOCK"
+        );
+        {
+            let engine = WfpEngine::open_dynamic().unwrap();
+            engine.install(&[block, permit]).unwrap();
+            assert!(
+                can_connect(),
+                "higher-weight PERMIT must win over BLOCK in the same sublayer"
+            );
+        }
+        assert!(can_connect());
+    }
 }
