@@ -10,6 +10,7 @@ pub mod fleet;
 pub mod geo;
 pub mod geo_probe;
 pub mod intent;
+pub mod local_proxy;
 pub mod policy;
 pub mod policy_loader;
 pub mod pool_ops;

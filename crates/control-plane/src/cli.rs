@@ -160,6 +160,7 @@ pub fn execute<B: FleetBackend>(fleet: &mut Fleet<B>, cmd: &Command) -> Result<S
                             "state": format!("{:?}", a.state), "blocked": a.lane_blocked,
                             "locked": a.locked,
                             "planState": a.plan_state, "excludeReason": a.exclude_reason,
+                            "localPort": a.local_port,
                         })
                     })
                     .collect::<Vec<_>>(),

@@ -844,6 +844,14 @@ fn run_fleet<B: ipplane_control_plane::fleet::FleetBackend>(
         }
         Ok(plan)
     }));
+    fleet.attach_gateway(&o.root);
+    for (acc, port) in {
+        let mut v: Vec<_> = fleet.local_ports().into_iter().collect();
+        v.sort();
+        v
+    } {
+        eprintln!("INFO local {acc} -> 127.0.0.1:{port}");
+    }
     println!("ipplane: running {n} account(s); commands: status, log, signal, check, reload-account, quit");
     let (tx, rx) = mpsc::channel();
     let headless = o.headless;

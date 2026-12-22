@@ -26,7 +26,9 @@ use ipplane_domain::queue::ConcurrencyController;
 use ipplane_domain::session_state::{next_state_for, SessionState};
 use ipplane_platform::win::filters::plan_bypass_filters;
 
+use crate::local_proxy::{Gateway, Upstream};
 use crate::policy::Policy;
+use std::path::PathBuf;
 
 /// Clean checks and minimum time per probation stage (see #15).
 const PROBATION_CLEAN_CHECKS: u32 = 3;
@@ -329,6 +331,8 @@ pub struct AccountDetail {
     pub plan_state: &'static str,
     /// Why an excluded account was left out.
     pub exclude_reason: Option<String>,
+    /// `127.0.0.1` port the account's browser/app should use, when the gateway is open.
+    pub local_port: Option<u16>,
 }
 
 /// `host:port` of a proxy URL with any `user:pass@` removed (never show credentials).
@@ -381,6 +385,8 @@ pub struct Fleet<B: FleetBackend> {
     kill_order: Vec<AccountId>,
     paused: bool,
     log: Vec<String>,
+    /// Local `127.0.0.1:<port>` gateways of the ACTIVE accounts (with the data root for ports).
+    gateway: Option<(Gateway, PathBuf)>,
 }
 
 impl<B: FleetBackend> Fleet<B> {
@@ -425,6 +431,7 @@ impl<B: FleetBackend> Fleet<B> {
             kill_order: Vec::new(),
             paused: false,
             log: Vec::new(),
+            gateway: None,
         };
         fleet.journal_append("fleet.start", serde_json_value(fleet.plan.entries.len()))?;
         fleet.block_excluded()?;
@@ -822,8 +829,14 @@ impl<B: FleetBackend> Fleet<B> {
             }
         }
         if self.state.get(who).is_some_and(|s| s.blocked) {
+            // an EXCLUDED account that now has a proper lane is allowed to leave its hard block
+            let old_state = self.plan.entries[idx].state.clone();
+            if matches!(old_state, PlanState::Excluded(_)) && new_entry.state == PlanState::Active {
+                self.plan.entries[idx].state = PlanState::Active;
+            }
             self.release_lane(who)?;
             if self.state.get(who).is_some_and(|s| s.blocked) {
+                self.plan.entries[idx].state = old_state;
                 return Err(FleetError::Backend(format!(
                     "{}: không gỡ được khóa làn cũ; giữ nguyên cấu hình cũ",
                     who.0
@@ -831,6 +844,7 @@ impl<B: FleetBackend> Fleet<B> {
             }
         }
         self.plan.entries[idx] = new_entry;
+        self.sync_gateway(who);
         let dead = matches!(
             self.state[who].session,
             SessionState::Failover | SessionState::Quarantined
@@ -845,6 +859,52 @@ impl<B: FleetBackend> Fleet<B> {
         let msg = format!("{}: reloaded, lane {}", who.0, lane.unwrap_or_default());
         self.log.push(msg.clone());
         Ok(msg)
+    }
+
+    /// Attach the local gateways (one `127.0.0.1:<port>` per ACTIVE account) and open them.
+    /// An account whose gateway cannot be opened is reported in the log, never silently skipped.
+    pub fn attach_gateway(&mut self, root: &std::path::Path) {
+        self.gateway = Some((Gateway::default(), root.to_path_buf()));
+        let ids: Vec<AccountId> = self.plan.entries.iter().map(|e| e.id.clone()).collect();
+        for id in ids {
+            self.sync_gateway(&id);
+        }
+    }
+
+    /// Open, re-point or close one account's gateway to match the plan.
+    fn sync_gateway(&mut self, who: &AccountId) {
+        let Some((gw, root)) = self.gateway.as_mut() else {
+            return;
+        };
+        let Some(e) = self.plan.entries.iter().find(|e| &e.id == who) else {
+            return;
+        };
+        let up = match (&e.state, &e.lane) {
+            (PlanState::Active, Some(lane)) => {
+                Upstream::from_url(&e.account.proxy_url, lane.ip, lane.port)
+            }
+            _ => {
+                gw.close(&who.0);
+                return;
+            }
+        };
+        match up.and_then(|u| gw.open(root, &who.0, u)) {
+            Ok(port) => self
+                .log
+                .push(format!("{}: cổng cục bộ 127.0.0.1:{port}", who.0)),
+            Err(m) => self
+                .log
+                .push(format!("{}: không mở được cổng cục bộ: {m}", who.0)),
+        }
+    }
+
+    /// Local port of each account's gateway (empty when none is attached).
+    #[must_use]
+    pub fn local_ports(&self) -> HashMap<String, u16> {
+        self.gateway
+            .as_ref()
+            .map(|(g, _)| g.ports())
+            .unwrap_or_default()
     }
 
     /// Whether the backend's rules are currently in force.
@@ -880,6 +940,7 @@ impl<B: FleetBackend> Fleet<B> {
     /// Every account with region, masked endpoint, lane IP and live state.
     #[must_use]
     pub fn account_details(&self) -> Vec<AccountDetail> {
+        let ports = self.local_ports();
         self.plan
             .entries
             .iter()
@@ -907,6 +968,7 @@ impl<B: FleetBackend> Fleet<B> {
                         PlanState::Excluded(r) => Some(r.clone()),
                         _ => None,
                     },
+                    local_port: ports.get(&e.id.0).copied(),
                 }
             })
             .collect()
@@ -956,6 +1018,9 @@ impl<B: FleetBackend> Fleet<B> {
     /// # Errors
     /// [`FleetError::Backend`] if the final removal fails, [`FleetError::Journal`] on journal errors.
     pub fn shutdown(&mut self) -> Result<(), FleetError> {
+        if let Some((g, _)) = self.gateway.as_mut() {
+            g.stop_all();
+        }
         for who in self.kill_order.clone().into_iter().rev() {
             self.release_lane(&who)?;
         }
@@ -1198,6 +1263,46 @@ mod tests {
         let ev = fake.events();
         // the hard block of a parked account is removed by remove_all (WFP: every IppLane filter)
         assert_eq!(ev.last().map(String::as_str), Some("remove_all"));
+    }
+
+    #[test]
+    fn gateways_open_only_for_active_accounts_and_close_on_shutdown() {
+        let y = yaml_with("  - {id: parked, region: Us, locked_region: false, asn: 3, proxy_url: \"socks5://h3.example:1080\", exclude: true}\n  - {id: acc_uk_demo, region: Uk, locked_region: true, asn: 4, proxy_url: \"socks5://u.example:1080\", sample: true}\n");
+        let plan = FleetPlan::build(&config(&y)).unwrap();
+        let fake = Fake::default();
+        let mut fleet =
+            Fleet::start(plan, fake.clone(), Arc::new(ManualClock::new(1)), None).unwrap();
+        let d = tempfile::tempdir().unwrap();
+        fleet.attach_gateway(d.path());
+        let ports = fleet.local_ports();
+        let mut ids: Vec<&str> = ports.keys().map(String::as_str).collect();
+        ids.sort_unstable();
+        assert_eq!(
+            ids,
+            ["a_ok", "b_ok"],
+            "no port for the parked or the sample account"
+        );
+        let rows = fleet.account_details();
+        assert_eq!(
+            rows.iter().find(|r| r.id.0 == "a_ok").unwrap().local_port,
+            Some(ports["a_ok"])
+        );
+        assert_eq!(
+            rows.iter().find(|r| r.id.0 == "parked").unwrap().local_port,
+            None
+        );
+        let p = ports["a_ok"];
+        assert!(std::net::TcpStream::connect(("127.0.0.1", p)).is_ok());
+        fleet.shutdown().unwrap();
+        std::thread::sleep(Duration::from_millis(150));
+        assert!(
+            std::net::TcpStream::connect_timeout(
+                &std::net::SocketAddr::from(([127, 0, 0, 1], p)),
+                Duration::from_millis(300)
+            )
+            .is_err(),
+            "closed after shutdown"
+        );
     }
 
     #[test]

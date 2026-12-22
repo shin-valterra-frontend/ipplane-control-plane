@@ -491,9 +491,13 @@ mod tests {
 
     #[test]
     fn the_shipped_dbip_file_is_a_valid_database_and_loads_as_the_fallback() {
-        let f = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/geo/dbip-country-lite.mmdb");
+        let f = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../assets/geo/dbip-country-lite.mmdb");
         let db = MmdbDb::open(&f).expect("bundled DB-IP file opens");
-        assert_eq!(db.country("8.8.8.8".parse().unwrap()).as_deref(), Some("US"));
+        assert_eq!(
+            db.country("8.8.8.8".parse().unwrap()).as_deref(),
+            Some("US")
+        );
         assert_eq!(db.country("1.1.1.1".parse().unwrap()).is_some(), true);
         let d = tempfile::tempdir().unwrap();
         assert!(matches!(GeoDb::load_from_root(d.path()), GeoDb::Missing));
