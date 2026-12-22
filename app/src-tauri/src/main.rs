@@ -789,8 +789,14 @@ fn setup_window(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> 
                     )
                 })
                 .collect();
-            if window_state::is_visible((x, y), settings.view_mode.size(), &monitors) {
-                let _ = w.set_position(PhysicalPosition::new(x, y));
+            // window size in physical pixels (the logical size is scaled by the display)
+            let size = w
+                .outer_size()
+                .map(|s| (s.width, s.height))
+                .unwrap_or_else(|_| settings.view_mode.size());
+            if window_state::is_visible((x, y), size, &monitors) {
+                let (cx, cy) = window_state::clamp_into((x, y), size, &monitors);
+                let _ = w.set_position(PhysicalPosition::new(cx, cy));
             }
         }
     }

@@ -103,6 +103,28 @@ pub fn is_visible(pos: (i32, i32), size: (u32, u32), monitors: &[Rect]) -> bool 
     })
 }
 
+/// Move `pos` so the whole window of `size` lies inside the monitor that holds most of it (or the
+/// first monitor when none does). A window that is mostly off-screen is pulled fully back.
+pub fn clamp_into(pos: (i32, i32), size: (u32, u32), monitors: &[Rect]) -> (i32, i32) {
+    let Some(&(mx, my, mw, mh)) = monitors
+        .iter()
+        .max_by_key(|&&(mx, my, mw, mh)| {
+            let ox = (i64::from(pos.0) + i64::from(size.0)).min(i64::from(mx) + i64::from(mw))
+                - i64::from(pos.0).max(i64::from(mx));
+            let oy = (i64::from(pos.1) + i64::from(size.1)).min(i64::from(my) + i64::from(mh))
+                - i64::from(pos.1).max(i64::from(my));
+            ox.max(0) * oy.max(0)
+        })
+    else {
+        return pos;
+    };
+    let fit = |p: i32, s: u32, m: i32, ms: u32| {
+        let max = i64::from(m) + i64::from(ms) - i64::from(s);
+        i32::try_from(i64::from(p).min(max).max(i64::from(m))).unwrap_or(m)
+    };
+    (fit(pos.0, size.0, mx, mw), fit(pos.1, size.1, my, mh))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -190,5 +212,15 @@ mod tests {
             ),
             "monitor to the left"
         );
+    }
+
+    #[test]
+    fn half_offscreen_window_is_pulled_fully_back() {
+        let mon = [(0, 0, 1920, 1080)];
+        assert_eq!(clamp_into((1500, 100), (680, 920), &mon), (1240, 100));
+        assert_eq!(clamp_into((-300, -50), (680, 920), &mon), (0, 0));
+        assert_eq!(clamp_into((100, 500), (680, 920), &mon), (100, 160));
+        assert_eq!(clamp_into((100, 100), (680, 920), &mon), (100, 100));
+        assert_eq!(clamp_into((5, 5), (680, 920), &[]), (5, 5));
     }
 }

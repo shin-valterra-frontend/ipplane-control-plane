@@ -18,13 +18,13 @@ export function CompactCard({ snapshot: s, pinned, onToggleFleet, onRestore, onP
     <span className="dot" style={{ background: ok ? color : "var(--danger)" }} />
   );
   return (
-    <section aria-label={vi.compactCard} data-layout="balanced"
+    <section aria-label={vi.compactCard} data-layout="balanced" data-tauri-drag-region
       style={{ display: "flex", flexDirection: "column", justifyContent: "space-between", height: "100%", padding: "2px 2px 4px" }}>
       <div data-tauri-drag-region style={{ display: "flex", alignItems: "center", gap: 8 }}>
-        <div style={{ width: 20, height: 20, borderRadius: 5, background: "var(--cyan)", display: "grid", placeItems: "center" }}>
+        <div data-tauri-drag-region style={{ width: 20, height: 20, borderRadius: 5, background: "var(--cyan)", display: "grid", placeItems: "center" }}>
           <Shield size={12} color="#04121c" />
         </div>
-        <span style={{ fontSize: 13, fontWeight: 600, flex: 1 }}>IppLane</span>
+        <span data-tauri-drag-region style={{ fontSize: 13, fontWeight: 600, flex: 1 }}>IppLane</span>
         <button className="icon-btn" aria-label={vi.pin} aria-pressed={pinned} onClick={() => onPin(!pinned)}
           style={{ color: pinned ? "var(--cyan)" : undefined }}><Pin size={13} /></button>
         <button className="icon-btn" aria-label={vi.minimizeTaskbar} onClick={onMinimize}><Minus size={13} /></button>
