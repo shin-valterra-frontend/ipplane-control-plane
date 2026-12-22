@@ -46,3 +46,23 @@ Kiểm tra: `netsh wfp show filters` rồi tìm `ipplane`.
 - Chưa có UI đồ hoạ; chưa có chạy như Windows Service.
 - Kill lane theo egress IP:cổng của account; chưa lọc theo ứng dụng/tiến trình.
 - Test WFP thật chạy trên máy ảo CI của GitHub; hãy thử trên máy bạn bằng 1–2 account trước khi bật cả 100.
+
+## Giao diện (GUI) — v0.1
+
+Thư mục `app/` (React 18 + TypeScript + Tauri 2). Chạy thử giao diện với dữ liệu mô phỏng an toàn:
+
+```powershell
+cd app
+npm ci
+npm run dev        # http://localhost:1420, dùng MockApi (không đụng WFP)
+npm test           # test store: xem trước diff, áp dụng, hoàn tác 1 chạm
+npm run tauri dev  # cửa sổ 680x920, nối lệnh Rust (cần IPPLANE_ROOT trỏ tới thư mục có policy.toml)
+```
+
+Trong cửa sổ Tauri: số liệu và `Chạy thử & kiểm tra` lấy từ `FleetPlan` thật; `DỌN WFP` chạy `ipplane-diag.exe --wfp-cleanup --force`.
+
+Giới hạn đã biết (v0.1):
+- Khóa làn, đồng bộ preset, bật/tắt đội, BLOCK cần tiến trình `ipplane run` đang chạy; GUI chưa điều khiển tiến trình đó nên các thao tác này bị từ chối kèm thông báo (không giả vờ đã áp dụng).
+- Khối Muse và Social dùng dữ liệu mặc định vì backend chưa có khái niệm nhóm mạng xã hội.
+- Chưa đóng gói trình cài đặt GUI; bản phát hành vẫn là CLI (`scripts/package.ps1`).
+- Nếu rule bị gỡ do dead-man hết hạn, `ipplane run` tự đẩy lại ở nhịp kế tiếp (có ghi log).
