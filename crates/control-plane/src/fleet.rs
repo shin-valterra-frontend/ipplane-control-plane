@@ -465,6 +465,12 @@ impl<B: FleetBackend> Fleet<B> {
         self.paused = paused;
     }
 
+    /// The backend, e.g. to renew its dead-man lease.
+    #[must_use]
+    pub fn backend(&self) -> &B {
+        &self.backend
+    }
+
     /// Whether the blast cap has paused the pool.
     #[must_use]
     pub fn is_paused(&self) -> bool {

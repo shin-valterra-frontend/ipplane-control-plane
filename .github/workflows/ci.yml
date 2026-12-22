@@ -20,7 +20,7 @@ jobs:
       - run: |
           {
             cargo test -p ipplane-platform --test wfp_smoke -- --nocapture --test-threads=1 &&
-            cargo test -p ipplane-control-plane --test fleet_wfp_smoke -- --nocapture --test-threads=1
+            cargo test -p ipplane-control-plane --test fleet_wfp_smoke --test ipplane_app -- --nocapture --test-threads=1
           } > wfp_smoke.log 2>&1 || {
             cat wfp_smoke.log
             grep -E "panicked|assert|failed|0x[0-9A-F]{8}|^test " wfp_smoke.log | head -20 | sed 's/^/::error title=wfp_smoke::/'

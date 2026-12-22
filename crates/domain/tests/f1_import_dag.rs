@@ -118,12 +118,16 @@ fn rs_tree_matches_f1() {
         "control-plane/src/coalesce.rs",
         // Step 3: fleet layer.
         "control-plane/src/fleet.rs",
+        // Step 3: the `ipplane` app (command layer + binary).
+        "control-plane/src/cli.rs",
+        "control-plane/src/bin/ipplane.rs",
         // Wave 2 step 1 (approved by Shin): policy loader.
         "control-plane/src/policy_loader.rs",
         // Wave 1.1 (approved addition, Option B): diagnostic CLI.
         "control-plane/src/bin/ipplane-diag.rs",
         "control-plane/tests/capability_coalesce.rs",
         "control-plane/tests/fleet_wfp_smoke.rs",
+        "control-plane/tests/ipplane_app.rs",
         "domain/src/lib.rs",
         "domain/src/error.rs",
         "domain/src/clock.rs",

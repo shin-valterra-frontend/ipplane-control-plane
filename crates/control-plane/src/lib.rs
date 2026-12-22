@@ -3,6 +3,7 @@
 //! `ipplane-control-plane`: intent, reconciler skeleton, capability lease and coalescing.
 
 pub mod capability;
+pub mod cli;
 pub mod coalesce;
 pub mod fleet;
 pub mod intent;
