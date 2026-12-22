@@ -69,6 +69,7 @@ jobs:
           if (Test-Path (Join-Path $d "ipplane-app.exe")) { $fail += "uninstall left the app behind" }
           foreach ($m in $fail) { Write-Host "::error::$m" }
           if ($fail.Count -gt 0) { exit 1 }
+          exit 0   # do not let validate's expected exit code 2 become the step's exit code
       - uses: actions/upload-artifact@v4
         with:
           name: ipplane-windows-x64
