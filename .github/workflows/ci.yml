@@ -87,7 +87,7 @@ jobs:
           IPPLANE_WFP_SMOKE: "1"
           IPPLANE_BIN: ${{ github.workspace }}/target/release
   macos-arm64:
-    runs-on: macos-14   # Apple silicon (M1 class)
+    runs-on: macos-latest   # Apple silicon (arm64); macos-14 is 'not supported' for this account
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable

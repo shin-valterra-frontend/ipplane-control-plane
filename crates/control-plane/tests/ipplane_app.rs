@@ -1,9 +1,12 @@
 //! End-to-end tests of the `ipplane` binary: exit codes, messages, and (Windows, elevated,
 //! `IPPLANE_WFP_SMOKE=1`) a real run that blocks and releases a loopback lane.
 
+#[cfg(windows)]
 use std::io::Write;
 use std::path::Path;
-use std::process::{Command, Output, Stdio};
+#[cfg(windows)]
+use std::process::Stdio;
+use std::process::{Command, Output};
 
 fn ipplane() -> Command {
     Command::new(env!("CARGO_BIN_EXE_ipplane"))
