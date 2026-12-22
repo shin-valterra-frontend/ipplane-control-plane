@@ -121,6 +121,7 @@ fn rs_tree_matches_f1() {
         "control-plane/src/accounts_edit.rs",
         "control-plane/src/geo.rs",
         "control-plane/src/geo_probe.rs",
+        "control-plane/src/pool_ops.rs",
         "control-plane/src/pools.rs",
         "control-plane/src/pools_edit.rs",
         // Step 3: the `ipplane` app (command layer + binary).
@@ -156,6 +157,7 @@ fn rs_tree_matches_f1() {
         // Step 3: #12 pre-warm and #15 probation.
         "domain/src/prewarm.rs",
         "domain/src/probation.rs",
+        "domain/src/proxy_pool.rs",
         "domain/tests/f1_import_dag.rs",
         "domain/tests/f2_429_no_failover.rs",
         "domain/tests/f3_quorum_vote.rs",

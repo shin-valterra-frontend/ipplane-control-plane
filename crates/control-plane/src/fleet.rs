@@ -1176,6 +1176,31 @@ mod tests {
     }
 
     #[test]
+    fn partial_run_then_shutdown_leaves_no_rule_behind() {
+        let y = yaml_with("  - {id: parked, region: Us, locked_region: false, asn: 3, proxy_url: \"socks5://h3.example:1080\", exclude: true}\n");
+        let mut cfg = config(&y);
+        cfg.resolved.remove(&id("b_ok"));
+        let mut plan = FleetPlan::build(&cfg).unwrap();
+        assert_eq!(plan.exclude_unsafe(), 1);
+        let fake = Fake::default();
+        let mut fleet =
+            Fleet::start(plan, fake.clone(), Arc::new(ManualClock::new(1)), None).unwrap();
+        let kills = fake
+            .events()
+            .iter()
+            .filter(|e| e.starts_with("kill:"))
+            .count();
+        assert_eq!(
+            kills, 1,
+            "only the parked account with a known lane is hard-blocked"
+        );
+        fleet.shutdown().unwrap();
+        let ev = fake.events();
+        // the hard block of a parked account is removed by remove_all (WFP: every IppLane filter)
+        assert_eq!(ev.last().map(String::as_str), Some("remove_all"));
+    }
+
+    #[test]
     fn hostnames_without_resolution_are_per_account_issues_not_fatal() {
         let mut cfg = config(&accounts_active());
         cfg.resolved.remove(&id("acc_us_01"));

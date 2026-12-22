@@ -16,6 +16,7 @@ pub mod lease;
 pub mod prewarm;
 pub mod probation;
 pub mod profile;
+pub mod proxy_pool;
 pub mod quarantine;
 pub mod queue;
 pub mod session_state;

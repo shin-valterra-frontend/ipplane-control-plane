@@ -17,7 +17,7 @@ use std::path::PathBuf;
 use ipplane_control_plane::cli::{load_fleet_config_from, system_resolver};
 use ipplane_control_plane::fleet::{FleetConfig, FleetPlan};
 
-const USAGE: &str = "usage: ipplane <validate|plan|run|cleanup|pool list|pool validate|pool add|pool sync|accounts sample> [--root DIR] [--ttl-ms N] [--journal FILE] [--allow-issues] [--force] [--headless] [--accounts-file FILE] [--resolve-dns] [--partial] [pool add --id ID --country CC [--subdivision CC-XX] [--city C] [--asn N] [--cidr C].. [--proxy URL [--resolved-ip IP]].. | pool sync --preset FILE] [--yes] [accounts sample --count N --out FILE]";
+const USAGE: &str = "usage: ipplane <validate|plan|run|cleanup|pool list|pool validate|pool add|pool sync|pool import|pool match|accounts sample|preflight> [--root DIR] [--ttl-ms N] [--journal FILE] [--allow-issues] [--force] [--headless] [--accounts-file FILE] [--resolve-dns] [--partial] [pool add --id ID --country CC [--subdivision CC-XX] [--city C] [--asn N] [--cidr C].. [--proxy URL [--resolved-ip IP]].. | pool sync --preset FILE] [--yes] [pool import --file F [--region R] [--scheme S] [--allow-private] [--check] | pool match --dry-run|--apply [--rematch] [--check] | --rollback] [preflight [--json]] [accounts sample --count N --out FILE]";
 
 #[derive(Debug, PartialEq, Eq)]
 struct Opts {
@@ -48,10 +48,20 @@ struct PoolArgs {
     proxies: Vec<(String, Option<String>)>,
     preset: Option<PathBuf>,
     yes: bool,
+    file: Option<PathBuf>,
+    region: Option<String>,
+    scheme: Option<String>,
+    allow_private: bool,
+    check: bool,
+    dry_run: bool,
+    apply: bool,
+    rematch: bool,
+    rollback: bool,
+    json: bool,
 }
 
 /// Options that take a value, so `normalize_args` does not mistake the value for a command.
-const VALUE_OPTS: [&str; 14] = [
+const VALUE_OPTS: [&str; 17] = [
     "--root",
     "--journal",
     "--ttl-ms",
@@ -66,6 +76,9 @@ const VALUE_OPTS: [&str; 14] = [
     "--resolved-ip",
     "--preset",
     "--count",
+    "--file",
+    "--region",
+    "--scheme",
 ];
 
 /// Put the command words (`validate`, `pool list`, ...) first, so options may come before them
@@ -94,7 +107,17 @@ fn parse_opts(args: &[String]) -> Result<Opts, String> {
     let args = normalize_args(args);
     let mut it = args.iter();
     let cmd = it.next().ok_or_else(|| USAGE.to_owned())?.clone();
-    if !["validate", "plan", "run", "cleanup", "pool", "accounts"].contains(&cmd.as_str()) {
+    if ![
+        "validate",
+        "plan",
+        "run",
+        "cleanup",
+        "pool",
+        "accounts",
+        "preflight",
+    ]
+    .contains(&cmd.as_str())
+    {
         return Err(format!("lệnh `{cmd}` không hợp lệ; {USAGE}"));
     }
     let sub = if cmd == "accounts" {
@@ -104,7 +127,9 @@ fn parse_opts(args: &[String]) -> Result<Opts, String> {
         }
     } else if cmd == "pool" {
         match it.next().map(String::as_str) {
-            Some(s @ ("list" | "validate" | "add" | "sync")) => Some(s.to_owned()),
+            Some(s @ ("list" | "validate" | "add" | "sync" | "import" | "match")) => {
+                Some(s.to_owned())
+            }
             _ => return Err(USAGE.to_owned()),
         }
     } else {
@@ -150,6 +175,16 @@ fn parse_opts(args: &[String]) -> Result<Opts, String> {
             }
             "--resolve-dns" => o.resolve_dns = true,
             "--yes" => o.pool.yes = true,
+            "--file" => o.pool.file = Some(PathBuf::from(it.next().ok_or("--file needs a file")?)),
+            "--region" => o.pool.region = Some(it.next().ok_or("--region needs a code")?.clone()),
+            "--scheme" => o.pool.scheme = Some(it.next().ok_or("--scheme needs a scheme")?.clone()),
+            "--allow-private" => o.pool.allow_private = true,
+            "--check" => o.pool.check = true,
+            "--dry-run" => o.pool.dry_run = true,
+            "--apply" => o.pool.apply = true,
+            "--rematch" => o.pool.rematch = true,
+            "--rollback" => o.pool.rollback = true,
+            "--json" => o.pool.json = true,
             "--count" => {
                 o.count = Some(
                     it.next()
@@ -230,18 +265,242 @@ fn print_geo(root: &std::path::Path, plan: &FleetPlan, strict: bool) -> usize {
 /// Host names are never resolved behind the operator's back: DNS runs only with `--resolve-dns`
 /// (and is then logged). Otherwise a host name needs an explicit `resolved_ip` in accounts.yaml.
 fn resolver(o: &Opts) -> impl Fn(&str, u16) -> Option<std::net::IpAddr> {
-    resolver_for(o.resolve_dns)
+    resolver_for(o.resolve_dns, &o.root)
 }
 
-fn resolver_for(on: bool) -> impl Fn(&str, u16) -> Option<std::net::IpAddr> {
+/// With `--resolve-dns` host names go through the DNS cache (`cache/dns.json`, 10 minute TTL,
+/// pinned until it ends, every lookup logged); without it nothing is ever resolved.
+fn resolver_for(
+    on: bool,
+    root: &std::path::Path,
+) -> impl Fn(&str, u16) -> Option<std::net::IpAddr> {
+    let cache = ipplane_control_plane::pool_ops::DnsCache::new(root, 600);
     move |h, p| {
         if on {
-            let r = system_resolver(h, p);
-            eprintln!("INFO resolve DNS {h}:{p} -> {r:?} (--resolve-dns)");
-            r
+            cache.resolve(
+                h,
+                p,
+                ipplane_control_plane::pool_ops::now_ms(),
+                &system_resolver,
+            )
         } else {
             None
         }
+    }
+}
+
+fn accounts_path(o: &Opts) -> PathBuf {
+    o.accounts_file
+        .clone()
+        .unwrap_or_else(|| o.root.join("docs/accounts.yaml"))
+}
+
+/// `ipplane pool import|match`: build the manifest from raw lists, probe, and match proxies to
+/// accounts that have no usable IP. Preview by default; `--apply` writes (backup, audit, sticky);
+/// `--rollback` restores the latest `.bak`.
+fn pool_match_cmd(o: &Opts) -> i32 {
+    use ipplane_control_plane::pool_ops as ops;
+    use ipplane_domain::proxy_pool::MatchAction;
+    let a = &o.pool;
+    if o.sub.as_deref() == Some("import") {
+        let Some(f) = &a.file else {
+            eprintln!(
+                "ipplane: pool import needs --file FILE (và --region nếu file không có cột vùng)"
+            );
+            return 1;
+        };
+        let text = match std::fs::read_to_string(f) {
+            Ok(t) => t,
+            Err(e) => {
+                eprintln!("ipplane: {}: {e}", f.display());
+                return 1;
+            }
+        };
+        let scheme = a.scheme.as_deref().unwrap_or("http");
+        let (rep, added) = match ops::import_into_manifest(
+            &o.root,
+            &text,
+            a.region.as_deref(),
+            scheme,
+            a.allow_private,
+        ) {
+            Ok(v) => v,
+            Err(e) => {
+                eprintln!("ipplane: {e}");
+                return 1;
+            }
+        };
+        println!(
+            "Nhập {}: thêm {added}, trùng {}, bị loại {}",
+            f.display(),
+            rep.duplicates,
+            rep.rejected.len()
+        );
+        for r in &rep.rejected {
+            println!("  loại dòng {}: {}", r.line, r.reason);
+        }
+        if a.check {
+            return probe_manifest(&o.root);
+        }
+        return 0;
+    }
+    let file = accounts_path(o);
+    println!("INFO accounts file: {}", file.display());
+    if a.rollback {
+        return match ops::rollback_bak(&file) {
+            Ok(()) => {
+                println!("Đã khôi phục {} từ .bak", file.display());
+                0
+            }
+            Err(e) => {
+                eprintln!("ipplane: {e}");
+                1
+            }
+        };
+    }
+    if a.check || !o.root.join(ops::HEALTH).exists() {
+        let code = probe_manifest(&o.root);
+        if code != 0 {
+            return code;
+        }
+    }
+    let alive = ops::load_health(&o.root);
+    let (_, proxies, lines) = match ops::plan(&o.root, &file, &alive) {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!("ipplane: {e}");
+            return 1;
+        }
+    };
+    for l in &lines {
+        let (tag, extra) = match &l.row.action {
+            MatchAction::Assign { .. } => ("+ GÁN     ", l.proxy.clone().unwrap_or_default()),
+            MatchAction::KeepSticky => ("= GIỮ     ", "proxy đã ghim còn sống".to_owned()),
+            MatchAction::Skip(why) => ("- BỎ QUA  ", why.clone()),
+            MatchAction::NoProxy => (
+                "! THIẾU   ",
+                format!("không có proxy {} còn sống và chưa dùng", l.row.region),
+            ),
+            MatchAction::NeedsConfirm { .. } => (
+                "? XÁC NHẬN",
+                format!(
+                    "proxy cũ đã chết, đề xuất {} (chạy --apply --rematch để đổi)",
+                    l.proxy.clone().unwrap_or_default()
+                ),
+            ),
+        };
+        println!("{tag} {:<16} {:<3} {extra}", l.row.account, l.row.region);
+    }
+    if !a.apply {
+        println!("DRY-RUN: chưa ghi gì. Thêm --apply để ghi (có backup .bak, audit, ghim sticky).");
+        return 0;
+    }
+    match ops::apply(&o.root, &file, &lines, &proxies, a.rematch) {
+        Ok(r) => {
+            println!(
+                "Đã ghi {} tài khoản: {}. Backup: {} (khôi phục: pool match --rollback)",
+                r.changed.len(),
+                r.changed.join(", "),
+                r.backup.display()
+            );
+            0
+        }
+        Err(e) => {
+            eprintln!("ipplane: {e}");
+            1
+        }
+    }
+}
+
+fn probe_manifest(root: &std::path::Path) -> i32 {
+    use ipplane_control_plane::pool_ops as ops;
+    let entries = match ops::load_manifest(root) {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!("ipplane: {e}");
+            return 1;
+        }
+    };
+    let res = ops::probe_all(&entries, 8, std::time::Duration::from_secs(3));
+    let up = res.values().filter(|v| v.is_some()).count();
+    println!(
+        "Health: {up}/{} proxy còn sống (TCP connect)",
+        entries.len()
+    );
+    match ops::save_health(root, &res) {
+        Ok(()) => 0,
+        Err(e) => {
+            eprintln!("ipplane: {e}");
+            1
+        }
+    }
+}
+
+/// `ipplane preflight [--json]`: what turning ON would do. Exit 0 = clean, 3 = can run but
+/// with excluded accounts or warnings, 2 = cannot run.
+fn preflight_cmd(o: &Opts) -> i32 {
+    let v = match ipplane_control_plane::pool_ops::preflight_json(
+        &o.root,
+        o.accounts_file.as_deref(),
+        &resolver(o),
+        o.partial,
+    ) {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!("ipplane: {e}");
+            return 1;
+        }
+    };
+    if o.pool.json {
+        println!("{v}");
+    } else {
+        println!(
+            "Preflight: {} · active {} · excluded {} · sample {}",
+            if v["canRun"] == true {
+                "CÓ THỂ BẬT"
+            } else {
+                "CHƯA THỂ BẬT"
+            },
+            v["accounts"]["active"],
+            v["accounts"]["excluded"],
+            v["accounts"]["sample"]
+        );
+        for b in v["blocking"].as_array().into_iter().flatten() {
+            println!(
+                "  CHẶN {}: {}",
+                b["account"].as_str().unwrap_or("?"),
+                b["reason"].as_str().unwrap_or("")
+            );
+        }
+        for x in v["excluded"].as_array().into_iter().flatten() {
+            println!(
+                "  EXCLUDED {}: {} ({})",
+                x["account"].as_str().unwrap_or("?"),
+                x["reason"].as_str().unwrap_or(""),
+                if x["hardBlocked"] == true {
+                    "đã chặn cứng lane"
+                } else {
+                    "chưa có IP nên không chặn được"
+                }
+            );
+        }
+        println!(
+            "  GeoIP: {} (mong đợi {}){}",
+            v["geoip"]["status"].as_str().unwrap_or("?"),
+            v["geoip"]["expected"].as_str().unwrap_or("?"),
+            if v["geoip"]["blocks"] == true {
+                " — strict_geo: CHẶN"
+            } else {
+                ""
+            }
+        );
+    }
+    if v["canRun"] != true {
+        2
+    } else if v["ok"] == true && v["geoip"]["status"] != "missing" {
+        0
+    } else {
+        3
     }
 }
 
@@ -280,6 +539,9 @@ fn pool_cmd(o: &Opts) -> i32 {
     use ipplane_control_plane::pools;
     if matches!(o.sub.as_deref(), Some("add" | "sync")) {
         return pool_edit_cmd(o);
+    }
+    if matches!(o.sub.as_deref(), Some("import" | "match")) {
+        return pool_match_cmd(o);
     }
     let (pools_v, issues, banner) = match pools::check(&o.root, o.accounts_file.as_deref()) {
         Ok(v) => v,
@@ -479,6 +741,7 @@ fn real_main(args: &[String]) -> i32 {
     match o.cmd.as_str() {
         "cleanup" => cleanup(&o),
         "pool" => pool_cmd(&o),
+        "preflight" => preflight_cmd(&o),
         "accounts" => accounts_sample(&o),
         "validate" | "plan" | "run" => {
             let (cfg, plan) = match load(&o) {
@@ -573,7 +836,7 @@ fn run_fleet<B: ipplane_control_plane::fleet::FleetBackend>(
         o.partial,
     );
     fleet.set_reloader(Box::new(move || {
-        let r = resolver_for(dns);
+        let r = resolver_for(dns, &root);
         let cfg = load_fleet_config_from(&root, accounts_file.as_deref(), &r)?;
         let mut plan = FleetPlan::build(&cfg).map_err(|e| e.to_string())?;
         if partial {

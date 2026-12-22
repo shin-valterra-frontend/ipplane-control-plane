@@ -134,6 +134,95 @@ fn partial_runs_only_the_safe_accounts_and_lists_the_excluded_ones() {
 }
 
 #[test]
+fn e2e_import_match_validate_partial_and_rollback() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    // two US accounts that only have host names (no IP): fail-closed, and a sample entry
+    write_config(root, "socks5://a.example:1080", "socks5://b.example:1080");
+    let original = std::fs::read_to_string(root.join("docs/accounts.yaml")).unwrap();
+    assert_eq!(run(&["validate"], root).status.code(), Some(2));
+    let pre = run(&["preflight", "--json"], root);
+    assert_eq!(pre.status.code(), Some(2));
+    let v: serde_json::Value =
+        serde_json::from_str(text(&pre.stdout).lines().last().unwrap()).unwrap();
+    assert_eq!(v["canRun"], false);
+    assert_eq!(v["geoip"]["status"], "missing");
+
+    // one live "proxy" (a listening loopback port) for the US account
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    let list = root.join("us.txt");
+    std::fs::write(
+        &list,
+        format!("127.0.0.1:{port}:user:secret\n10.0.0.9:80\n"),
+    )
+    .unwrap();
+    let imp = run(
+        &[
+            "pool",
+            "import",
+            "--file",
+            list.to_str().unwrap(),
+            "--region",
+            "US",
+            "--allow-private",
+            "--check",
+        ],
+        root,
+    );
+    let out = text(&imp.stdout);
+    assert!(out.contains("thêm 2") || out.contains("thêm 1"), "{out}");
+    assert!(out.contains("proxy còn sống"), "{out}");
+    assert!(!out.contains("secret"), "credentials never printed");
+
+    // preview changes nothing; apply gives the first US account the live proxy only
+    let dry = run(&["pool", "match", "--dry-run"], root);
+    assert_eq!(
+        std::fs::read_to_string(root.join("docs/accounts.yaml")).unwrap(),
+        original
+    );
+    assert!(text(&dry.stdout).contains("GÁN"), "{}", text(&dry.stdout));
+    assert!(!text(&dry.stdout).contains("secret"));
+    let ap = run(&["pool", "match", "--apply"], root);
+    assert_eq!(
+        ap.status.code(),
+        Some(0),
+        "{}{}",
+        text(&ap.stdout),
+        text(&ap.stderr)
+    );
+    assert!(root.join("docs/accounts.yaml.bak").exists());
+    assert!(root.join("state/matches.json").exists());
+    assert!(root.join("logs/match-audit.jsonl").exists());
+
+    // acc_b (Ca) still has no IP: whole-fleet ON stays fail-closed, partial excludes it
+    assert_eq!(run(&["validate"], root).status.code(), Some(2));
+    let part = run(&["plan", "--partial"], root);
+    let p = text(&part.stdout);
+    assert!(p.contains("EXCLUDED") && p.contains("acc_b"), "{p}");
+    let pre = run(&["preflight", "--json", "--partial"], root);
+    let v: serde_json::Value =
+        serde_json::from_str(text(&pre.stdout).lines().last().unwrap()).unwrap();
+    assert_eq!(
+        (
+            v["canRun"].clone(),
+            v["accounts"]["active"].clone(),
+            v["accounts"]["excluded"].clone()
+        ),
+        (true.into(), 1.into(), 1.into())
+    );
+
+    // rollback: the exact original file is back and validate behaves as before
+    let rb = run(&["pool", "match", "--rollback"], root);
+    assert_eq!(rb.status.code(), Some(0));
+    assert_eq!(
+        std::fs::read_to_string(root.join("docs/accounts.yaml")).unwrap(),
+        original
+    );
+    assert_eq!(run(&["validate"], root).status.code(), Some(2));
+}
+
+#[test]
 fn run_refuses_to_start_with_issues_unless_allowed() {
     let dir = tempfile::tempdir().unwrap();
     write_config(
