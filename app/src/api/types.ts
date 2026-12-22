@@ -121,6 +121,8 @@ export interface EditPayload {
   region?: string;
   /** Pick a saved proxy from docs/proxy-pool.yaml instead of typing one. */
   poolName?: string;
+  /** Explicit IP of a host-name proxy (written to accounts.yaml; never resolved implicitly). */
+  resolvedIp?: string;
   /** Separate confirmation required for locked_region (F4 island) accounts. */
   confirmLocked?: boolean;
 }

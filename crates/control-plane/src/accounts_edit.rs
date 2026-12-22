@@ -18,6 +18,8 @@ pub struct EditRequest {
     pub id: String,
     pub proxy_url: Option<String>,
     pub region: Option<Region>,
+    /// Explicit IP for a host-name `proxy_url` (audit trail; never resolved implicitly).
+    pub resolved_ip: Option<String>,
     /// The operator confirmed changing an `IMMUTABLE_ISLAND` (`locked_region`) account.
     pub confirm_locked: bool,
 }
@@ -186,8 +188,21 @@ pub fn apply_edit(text: &str, req: &EditRequest) -> Result<String, EditError> {
         .ok_or_else(|| EditError::UnknownAccount(req.id.clone()))?;
     let new_proxy = req.proxy_url.as_ref().filter(|p| **p != acc.proxy_url);
     let new_region = req.region.filter(|r| *r != acc.region);
-    if new_proxy.is_none() && new_region.is_none() {
+    let new_ip = req
+        .resolved_ip
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .filter(|s| Some(*s) != acc.resolved_ip.as_deref());
+    if new_proxy.is_none() && new_region.is_none() && new_ip.is_none() {
         return Err(EditError::NothingToChange);
+    }
+    if let Some(ip) = new_ip {
+        if ip.parse::<std::net::IpAddr>().is_err() {
+            return Err(EditError::InvalidProxyUrl(format!(
+                "resolved_ip `{ip}` không phải địa chỉ IP"
+            )));
+        }
     }
     if acc.locked_region && !req.confirm_locked {
         return Err(EditError::LockedNeedsConfirm);
@@ -235,6 +250,45 @@ pub fn apply_edit(text: &str, req: &EditRequest) -> Result<String, EditError> {
             )));
         }
     }
+    if let Some(ip) = new_ip {
+        let existing = (start..end).any(|i| {
+            set_key(&out[i], "resolved_ip", ip, true, flow).is_some_and(|l| {
+                out[i] = l;
+                true
+            })
+        });
+        if !existing {
+            if flow {
+                let line = &out[hit];
+                let cut = line.find(" #").unwrap_or(line.len());
+                let close = line[..cut]
+                    .rfind('}')
+                    .ok_or_else(|| EditError::CannotEditText("không thấy '}' cuối dòng".into()))?;
+                out[hit] = format!(
+                    "{}, resolved_ip: {}{}",
+                    &line[..close],
+                    quote(ip),
+                    &line[close..]
+                );
+            } else {
+                let at = (start..end)
+                    .find(|&i| value_span(&out[i], "proxy_url", false).is_some())
+                    .ok_or_else(|| {
+                        EditError::CannotEditText(format!("không thấy `proxy_url` của {}", req.id))
+                    })?;
+                let pad = " ".repeat(indent_of(&out[at]));
+                let eol = if out[at].ends_with("\r\n") {
+                    "\r\n"
+                } else {
+                    "\n"
+                };
+                if !out[at].ends_with('\n') {
+                    out[at].push_str(eol);
+                }
+                out.insert(at + 1, format!("{pad}resolved_ip: {}{eol}", quote(ip)));
+            }
+        }
+    }
     let new_text = out.concat();
 
     // Only the requested account may differ.
@@ -249,6 +303,7 @@ pub fn apply_edit(text: &str, req: &EditRequest) -> Result<String, EditError> {
                     && n.region == new_region.unwrap_or(o.region)
                     && n.locked_region == o.locked_region
                     && n.asn == o.asn
+                    && n.resolved_ip.as_deref() == new_ip.or(o.resolved_ip.as_deref())
             } else {
                 json(o) == json(n)
             }
@@ -292,6 +347,16 @@ pub fn redact_line(line: &str) -> String {
 pub fn entry_diff(old: &str, new: &str) -> Vec<(char, String)> {
     let (o, n): (Vec<&str>, Vec<&str>) = (old.lines().collect(), new.lines().collect());
     let mut out = Vec::new();
+    if o.len() != n.len() {
+        // a key was inserted: show the lines that left and the lines that arrived
+        for a in o.iter().filter(|a| !n.contains(a)) {
+            out.push(('-', redact_line(a.trim_end())));
+        }
+        for b in n.iter().filter(|b| !o.contains(b)) {
+            out.push(('+', redact_line(b.trim_end())));
+        }
+        return out;
+    }
     for (a, b) in o.iter().zip(&n) {
         if a != b {
             out.push(('-', redact_line(a.trim_end())));
@@ -309,6 +374,42 @@ fn write_atomic(file: &Path, text: &str) -> Result<(), EditError> {
     let tmp = file.with_extension("yaml.tmp");
     std::fs::write(&tmp, text.as_bytes()).map_err(io)?; // UTF-8, no BOM
     std::fs::rename(&tmp, file).map_err(io)
+}
+
+/// A rehearsal `accounts.yaml` with `count` (1..=500) sample accounts: unique TEST-NET IPs in
+/// `resolved_ip` (so nothing is UNPROTECTED and no DNS is needed), regions rotating over
+/// Us/Ca/Sg/Jp/Kr (never the UK island) and groups ig/yt/x/tt/fb. Meant for trying the
+/// "Đồng bộ preset cho 100 TK" flow; replace the IPs with real ones before running for real.
+///
+/// # Errors
+/// A message when `count` is 0 or above 500.
+pub fn sample_accounts_yaml(count: usize) -> Result<String, String> {
+    if count == 0 || count > 500 {
+        return Err("--count phải từ 1 đến 500".into());
+    }
+    let regions = ["Us", "Ca", "Sg", "Jp", "Kr"];
+    let groups = ["ig", "yt", "x", "tt", "fb"];
+    let mut s = String::from(
+        "# MẪU DIỄN TẬP do `ipplane accounts sample` sinh ra: IP TEST-NET, không phải proxy thật.\naccounts:\n",
+    );
+    for i in 0..count {
+        let r = regions[i % regions.len()];
+        let (net, host) = if i < 254 {
+            ("198.51.100", i + 1)
+        } else {
+            ("203.0.113", i - 253)
+        };
+        s.push_str(&format!(
+            "  - {{id: \"acc_{}_{:03}\", region: {r}, locked_region: false, asn: {}, proxy_url: \"socks5://res-{}-{:03}.example:1080\", resolved_ip: \"{net}.{host}\", group: {}}}\n",
+            r.to_lowercase(),
+            i + 1,
+            1000 + i,
+            r.to_lowercase(),
+            i + 1,
+            groups[i % groups.len()],
+        ));
+    }
+    Ok(s)
 }
 
 /// Folder holding the backups of `file`.
@@ -542,8 +643,77 @@ mod tests {
             id: id.into(),
             proxy_url: proxy.map(str::to_owned),
             region,
+            resolved_ip: None,
             confirm_locked: false,
         }
+    }
+
+    fn ip_req(id: &str, ip: &str) -> EditRequest {
+        EditRequest {
+            id: id.into(),
+            proxy_url: None,
+            region: None,
+            resolved_ip: Some(ip.into()),
+            confirm_locked: false,
+        }
+    }
+
+    #[test]
+    fn resolved_ip_is_inserted_into_a_flow_entry_and_replaced_when_present() {
+        let one = apply_edit(FLOW, &ip_req("ig_1", "198.51.100.7")).unwrap();
+        assert!(
+            one.contains("group: ig, resolved_ip: \"198.51.100.7\"}  # keep me"),
+            "{one}"
+        );
+        assert_eq!(one.lines().count(), FLOW.lines().count());
+        let two = apply_edit(&one, &ip_req("ig_1", "198.51.100.8")).unwrap();
+        assert!(two.contains("resolved_ip: \"198.51.100.8\"") && !two.contains(".7\""));
+        // other accounts are untouched
+        assert!(two.contains("acc_uk_01") && two.contains("fb_1"));
+    }
+
+    #[test]
+    fn resolved_ip_gets_its_own_line_in_a_block_entry_after_proxy_url() {
+        let new = apply_edit(BLOCK, &ip_req("a_us", "2001:db8::5")).unwrap();
+        assert!(new.contains("    proxy_url: \"socks5://203.0.113.5:1080\"\n    resolved_ip: \"2001:db8::5\"\n    note:"), "{new}");
+        let d = entry_diff(BLOCK, &new);
+        assert_eq!(d.iter().filter(|(c, _)| *c == '+').count(), 1);
+        assert!(d.iter().all(|(c, _)| *c == '+'), "{d:?}");
+    }
+
+    #[test]
+    fn invalid_resolved_ip_is_refused_and_same_value_is_nothing_to_change() {
+        assert!(matches!(
+            apply_edit(FLOW, &ip_req("ig_1", "not-an-ip")),
+            Err(EditError::InvalidProxyUrl(_))
+        ));
+        let one = apply_edit(FLOW, &ip_req("ig_1", "198.51.100.7")).unwrap();
+        assert_eq!(
+            apply_edit(&one, &ip_req("ig_1", "198.51.100.7")),
+            Err(EditError::NothingToChange)
+        );
+    }
+
+    #[test]
+    fn sample_accounts_are_valid_unique_and_fully_protected() {
+        let y = sample_accounts_yaml(100).unwrap();
+        let accs = parse_accounts(&y).unwrap();
+        assert_eq!(accs.len(), 100);
+        let ips: std::collections::HashSet<_> = accs
+            .iter()
+            .map(|a| a.resolved_ip.clone().unwrap())
+            .collect();
+        assert_eq!(ips.len(), 100);
+        assert!(accs
+            .iter()
+            .all(|a| a.region != Region::Uk && !a.locked_region));
+        assert!(sample_accounts_yaml(0).is_err() && sample_accounts_yaml(501).is_err());
+        assert_eq!(
+            parse_accounts(&sample_accounts_yaml(500).unwrap())
+                .unwrap()
+                .len(),
+            500
+        );
     }
 
     #[test]

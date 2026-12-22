@@ -68,6 +68,10 @@ pub struct Account {
     /// only way a host name counts as resolved without a DNS lookup.
     #[serde(default)]
     pub resolved_ip: Option<String>,
+    /// Optional `pool_id` (from `geo_pools`) this account's proxy belongs to; its IP must then
+    /// lie inside the pool's CIDRs.
+    #[serde(default)]
+    pub pool: Option<String>,
 }
 
 #[derive(serde::Deserialize)]

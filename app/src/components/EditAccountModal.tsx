@@ -11,7 +11,7 @@ const color = { add: "var(--healthy)", remove: "var(--danger)", keep: "var(--tex
 interface Props {
   editor: EditorState;
   loadPool(): Promise<PoolEntry[]>;
-  onPreview(f: { proxyUrl?: string; region?: string; poolName?: string; confirmLocked?: boolean }): void;
+  onPreview(f: { proxyUrl?: string; region?: string; poolName?: string; resolvedIp?: string; confirmLocked?: boolean }): void;
   onBack(): void;
   onApply(): void;
   onUndo(): void;
@@ -23,6 +23,7 @@ export function EditAccountModal({ editor, loadPool, onPreview, onBack, onApply,
   const [proxyUrl, setProxyUrl] = useState("");
   const [region, setRegion] = useState(a.region);
   const [poolName, setPoolName] = useState("");
+  const [resolvedIp, setResolvedIp] = useState("");
   const [confirm, setConfirm] = useState(false);
   const [pool, setPool] = useState<PoolEntry[]>([]);
 
@@ -35,7 +36,7 @@ export function EditAccountModal({ editor, loadPool, onPreview, onBack, onApply,
     const e = pool.find((p) => p.name === name);
     if (e?.region) setRegion(e.region);
   };
-  const changed = proxyUrl.trim() !== "" || poolName !== "" || region !== a.region;
+  const changed = proxyUrl.trim() !== "" || poolName !== "" || resolvedIp.trim() !== "" || region !== a.region;
   const needsConfirm = a.locked && !confirm;
   const canPreview = changed && !needsConfirm;
   const p = editor.preview;
@@ -70,6 +71,13 @@ export function EditAccountModal({ editor, loadPool, onPreview, onBack, onApply,
                 onChange={(e) => setProxyUrl(e.target.value)} />
             </label>
             <label style={{ fontSize: 12 }}>
+              {vi.fieldResolvedIp}
+              <input aria-label={vi.fieldResolvedIp} className="mono" style={input} value={resolvedIp} autoComplete="off" spellCheck={false}
+                placeholder="198.51.100.7"
+                onChange={(e) => setResolvedIp(e.target.value)} />
+              <span style={{ fontSize: 10, color: "var(--text-3)" }}>{vi.resolvedIpHint}</span>
+            </label>
+            <label style={{ fontSize: 12 }}>
               {vi.fieldPool}
               <select aria-label={vi.fieldPool} style={input} value={poolName} onChange={(e) => pick(e.target.value)}>
                 <option value="">—</option>
@@ -89,6 +97,7 @@ export function EditAccountModal({ editor, loadPool, onPreview, onBack, onApply,
                 onClick={() => onPreview({
                   ...(poolName ? { poolName } : proxyUrl.trim() ? { proxyUrl: proxyUrl.trim() } : {}),
                   ...(region !== a.region ? { region } : {}),
+                  ...(resolvedIp.trim() ? { resolvedIp: resolvedIp.trim() } : {}),
                   ...(a.locked ? { confirmLocked: confirm } : {}),
                 })}>{vi.previewDiff}</button>
             </div>

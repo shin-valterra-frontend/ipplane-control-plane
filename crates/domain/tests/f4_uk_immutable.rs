@@ -23,6 +23,7 @@ fn acc(id: &str, region: Region, locked: bool, asn: u32) -> Account {
         note: None,
         group: None,
         resolved_ip: None,
+        pool: None,
     }
 }
 

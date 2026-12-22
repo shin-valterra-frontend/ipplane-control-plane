@@ -44,7 +44,7 @@ pub struct KillPlan {
 pub enum KillError {
     #[error("proxy_url `{0}` is not scheme://host:port with a port in 1..=65535")]
     BadUrl(String),
-    #[error("proxy host `{0}` is not an IP literal and no resolved address was supplied")]
+    #[error("proxy host `{0}` là tên miền và chưa có IP: thêm `resolved_ip: \"<IP>\"` cho tài khoản này trong accounts.yaml (hoặc nút bút chì trong GUI); IppLane không tự tra DNS")]
     Unresolved(String),
     #[error("lane of `{}` ({ip}) lies inside a bypass CIDR; blocking it would cut Control traffic", account.0)]
     OverlapsBypass { account: AccountId, ip: IpAddr },
@@ -232,6 +232,7 @@ mod tests {
             note: None,
             group: None,
             resolved_ip: None,
+            pool: None,
         }
     }
 

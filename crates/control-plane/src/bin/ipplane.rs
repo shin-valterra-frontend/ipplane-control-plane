@@ -17,7 +17,7 @@ use std::path::PathBuf;
 use ipplane_control_plane::cli::{load_fleet_config_from, system_resolver};
 use ipplane_control_plane::fleet::{FleetConfig, FleetPlan};
 
-const USAGE: &str = "usage: ipplane <validate|plan|run|cleanup|pool list|pool validate|pool add|pool sync> [--root DIR] [--ttl-ms N] [--journal FILE] [--allow-issues] [--force] [--headless] [--accounts-file FILE] [--resolve-dns] [pool add --id ID --country CC [--subdivision CC-XX] [--city C] [--asn N] [--cidr C].. [--proxy URL [--resolved-ip IP]].. | pool sync --preset FILE] [--yes]";
+const USAGE: &str = "usage: ipplane <validate|plan|run|cleanup|pool list|pool validate|pool add|pool sync|accounts sample> [--root DIR] [--ttl-ms N] [--journal FILE] [--allow-issues] [--force] [--headless] [--accounts-file FILE] [--resolve-dns] [pool add --id ID --country CC [--subdivision CC-XX] [--city C] [--asn N] [--cidr C].. [--proxy URL [--resolved-ip IP]].. | pool sync --preset FILE] [--yes] [accounts sample --count N --out FILE]";
 
 #[derive(Debug, PartialEq, Eq)]
 struct Opts {
@@ -32,6 +32,8 @@ struct Opts {
     resolve_dns: bool,
     sub: Option<String>,
     pool: PoolArgs,
+    count: Option<usize>,
+    out: Option<PathBuf>,
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -50,10 +52,15 @@ struct PoolArgs {
 fn parse_opts(args: &[String]) -> Result<Opts, String> {
     let mut it = args.iter();
     let cmd = it.next().ok_or_else(|| USAGE.to_owned())?.clone();
-    if !["validate", "plan", "run", "cleanup", "pool"].contains(&cmd.as_str()) {
+    if !["validate", "plan", "run", "cleanup", "pool", "accounts"].contains(&cmd.as_str()) {
         return Err(USAGE.to_owned());
     }
-    let sub = if cmd == "pool" {
+    let sub = if cmd == "accounts" {
+        match it.next().map(String::as_str) {
+            Some("sample") => Some("sample".to_owned()),
+            _ => return Err(USAGE.to_owned()),
+        }
+    } else if cmd == "pool" {
         match it.next().map(String::as_str) {
             Some(s @ ("list" | "validate" | "add" | "sync")) => Some(s.to_owned()),
             _ => return Err(USAGE.to_owned()),
@@ -73,6 +80,8 @@ fn parse_opts(args: &[String]) -> Result<Opts, String> {
         resolve_dns: false,
         sub,
         pool: PoolArgs::default(),
+        count: None,
+        out: None,
     };
     while let Some(a) = it.next() {
         match a.as_str() {
@@ -97,6 +106,14 @@ fn parse_opts(args: &[String]) -> Result<Opts, String> {
             }
             "--resolve-dns" => o.resolve_dns = true,
             "--yes" => o.pool.yes = true,
+            "--count" => {
+                o.count = Some(
+                    it.next()
+                        .and_then(|v| v.parse().ok())
+                        .ok_or("--count needs a number")?,
+                );
+            }
+            "--out" => o.out = Some(PathBuf::from(it.next().ok_or("--out needs a file")?)),
             "--id" => o.pool.id = Some(it.next().ok_or("--id needs a value")?.clone()),
             "--country" => {
                 o.pool.country = Some(it.next().ok_or("--country needs a value")?.clone())
@@ -180,6 +197,35 @@ fn resolver_for(on: bool) -> impl Fn(&str, u16) -> Option<std::net::IpAddr> {
             r
         } else {
             None
+        }
+    }
+}
+
+/// `ipplane accounts sample --count N --out FILE`: write a rehearsal accounts file (never
+/// overwrites an existing file).
+fn accounts_sample(o: &Opts) -> i32 {
+    let (Some(n), Some(out)) = (o.count, &o.out) else {
+        eprintln!("ipplane: accounts sample needs --count N and --out FILE");
+        return 1;
+    };
+    if out.exists() {
+        eprintln!("ipplane: {} đã tồn tại; không ghi đè", out.display());
+        return 2;
+    }
+    match ipplane_control_plane::accounts_edit::sample_accounts_yaml(n)
+        .and_then(|y| std::fs::write(out, y).map_err(|e| e.to_string()))
+    {
+        Ok(()) => {
+            println!(
+                "Đã tạo {n} tài khoản mẫu: {}. Dùng: --accounts-file \"{}\" hoặc `?` ▸ File tài khoản.",
+                out.display(),
+                out.display()
+            );
+            0
+        }
+        Err(e) => {
+            eprintln!("ipplane: {e}");
+            1
         }
     }
 }
@@ -374,6 +420,7 @@ fn real_main(args: &[String]) -> i32 {
     match o.cmd.as_str() {
         "cleanup" => cleanup(&o),
         "pool" => pool_cmd(&o),
+        "accounts" => accounts_sample(&o),
         "validate" | "plan" | "run" => {
             let (cfg, plan) = match load(&o) {
                 Ok(v) => v,

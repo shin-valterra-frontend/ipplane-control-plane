@@ -265,6 +265,22 @@ fn get_snapshot(st: tauri::State<AppState>) -> Result<Value, String> {
     snapshot_json(&st)
 }
 
+/// Lines that open every preview: which file was counted and how many accounts the result has;
+/// for "Đồng bộ preset" also a warning (with the fix) when the file holds fewer than 100.
+/// A preset only applies to accounts that exist: it never invents the missing ones.
+fn source_notes(kind: &str, count: usize, source: &std::path::Path) -> Vec<String> {
+    let mut v = vec![format!(
+        "Nguồn: {} — {count} tài khoản (kết quả sau áp preset)",
+        source.display()
+    )];
+    if kind == "syncPreset" && count < 100 {
+        v.push(format!(
+            "CẢNH BÁO: file nguồn chỉ có {count} tài khoản, ít hơn 100 mà preset nhắm tới; preset chỉ áp cho tài khoản đang có, không tự tạo thêm. Cách sửa: (1) trỏ file đủ 100 tài khoản (có resolved_ip) tại Hướng dẫn ▸ File tài khoản, hoặc (2) thêm tài khoản vào file này; để diễn tập: `ipplane accounts sample --count 100 --out <file>`."
+        ));
+    }
+    v
+}
+
 #[tauri::command]
 fn dry_run(st: tauri::State<AppState>, action: Value) -> Result<Value, String> {
     let p = plan()?;
@@ -301,18 +317,8 @@ fn dry_run(st: tauri::State<AppState>, action: Value) -> Result<Value, String> {
             .collect()
     };
     let mut warnings = warnings;
-    warnings.insert(
-        0,
-        format!(
-            "Nguồn: {} — {count} tài khoản (kết quả sau áp preset)",
-            source.display()
-        ),
-    );
-    if kind == "syncPreset" && count < 100 {
-        warnings.insert(
-            1,
-            format!("CẢNH BÁO: file nguồn chỉ có {count} tài khoản, ít hơn 100 mà preset nhắm tới. Chọn file đúng trong Trợ giúp ▸ Cài đặt."),
-        );
+    for (n, w) in source_notes(kind, count, &source).into_iter().enumerate() {
+        warnings.insert(n, w);
     }
     Ok(json!({
         "ok": issues.is_empty(),
@@ -536,6 +542,7 @@ fn edit_request(req: &Value) -> Result<EditRequest, String> {
         id,
         proxy_url,
         region,
+        resolved_ip: req["resolvedIp"].as_str().map(str::to_owned),
         confirm_locked: req["confirmLocked"].as_bool().unwrap_or(false),
     })
 }
@@ -1101,4 +1108,27 @@ fn main() {
         ])
         .run(tauri::generate_context!())
         .expect("error while running IppLane app");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn preset_sync_warns_below_100_accounts_and_names_the_fix() {
+        let f = std::path::Path::new("C:/ProgramData/IppLane/docs/accounts.yaml");
+        let five = source_notes("syncPreset", 5, f);
+        assert!(five[0].contains("accounts.yaml") && five[0].contains("5 tài khoản"));
+        assert!(five[1].contains("ít hơn 100") && five[1].contains("ipplane accounts sample"));
+        assert_eq!(
+            source_notes("syncPreset", 100, f).len(),
+            1,
+            "no warning at 100"
+        );
+        assert_eq!(
+            source_notes("toggleFleet", 5, f).len(),
+            1,
+            "other actions never warn"
+        );
+    }
 }

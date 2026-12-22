@@ -146,6 +146,7 @@ mod tests {
             note: None,
             group: None,
             resolved_ip: None,
+            pool: None,
         }
     }
 

@@ -69,6 +69,8 @@ export const vi = {
   edit: "Sửa",
   editTitle: "Sửa proxy / region",
   fieldProxy: "Proxy URL mới",
+  fieldResolvedIp: "IP đã resolve (resolved_ip)",
+  resolvedIpHint: "Bắt buộc nếu proxy là tên miền. IppLane không tự tra DNS; IP này được ghi vào accounts.yaml (có backup, hoàn tác được).",
   fieldPool: "Chọn từ pool",
   fieldRegion: "Quốc gia (region)",
   current: "hiện tại",

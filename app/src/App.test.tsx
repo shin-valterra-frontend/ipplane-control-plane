@@ -152,6 +152,18 @@ describe("App", () => {
     expect(screen.queryByRole("dialog", { name: /Sửa proxy/ })).toBeNull();
   });
 
+  it("the edit form can set resolved_ip and sends it with the preview", async () => {
+    const { list, api } = await openFb();
+    fireEvent.click(within(list).getByRole("button", { name: "Sửa fb_002" }));
+    const dlg = screen.getByRole("dialog", { name: /Sửa proxy/ });
+    fireEvent.change(within(dlg).getByLabelText("IP đã resolve (resolved_ip)"), { target: { value: " 198.51.100.7 " } });
+    fireEvent.click(within(dlg).getByRole("button", { name: "Xem trước diff" }));
+    await within(dlg).findByRole("button", { name: "Áp dụng" });
+    fireEvent.click(within(dlg).getByRole("button", { name: "Áp dụng" }));
+    await vi_waitFor(() => expect(api.edits).toHaveLength(1));
+    expect(api.edits[0]).toMatchObject({ id: "fb_002", resolvedIp: "198.51.100.7" });
+  });
+
   it("picking from the saved pool fills the form; island accounts need their own confirmation", async () => {
     const api = new MockApi();
     render(<App api={api} onClose={() => {}} />);

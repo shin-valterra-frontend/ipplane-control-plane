@@ -81,3 +81,10 @@ accounts:
   - `ipplane pool sync --preset presets/us.yaml [--yes]` — gộp preset; pool đã có được giữ nguyên, không bao giờ ghi đè. Không có `--yes` thì chỉ xem trước.
   - Mỗi lần ghi đều backup vào `docs/accounts.backups/` và thêm một dòng vào `docs/audit.log` (chỉ tên pool, không có proxy/mật khẩu).
 - **GeoIP:** đặt `GeoLite2-Country.mmdb` (và tuỳ chọn `GeoLite2-City.mmdb`) cạnh `policy.toml`. Banner: `missing` / `loaded (Country)` / `loaded (Country+City)`.
+
+### Sửa `resolved_ip` từng tài khoản, liên kết tài khoản với pool, diễn tập 100 TK
+
+- **GUI:** bấm bút chì ở dòng tài khoản ▸ ô "IP đã resolve (resolved_ip)" ▸ Xem trước diff ▸ Áp dụng. Có backup và Hoàn tác 1 chạm, `reload-account` chỉ nạp lại đúng tài khoản đó.
+- **Preview/dry-run** gặp host là tên miền mà thiếu `resolved_ip` sẽ ghi rõ `<id tài khoản>: proxy host … là tên miền và chưa có IP: thêm resolved_ip …`; không gọi DNS.
+- **Liên kết pool:** thêm `pool: <pool_id>` vào tài khoản. `ipplane validate`/`pool validate` kiểm: pool phải tồn tại (CHẶN), IP của tài khoản phải nằm trong CIDR của pool (CHẶN; thiếu IP cũng CHẶN khi pool có CIDR), region khác country của pool (CẢNH BÁO). UK dùng `Uk` ở tài khoản và `GB` ở pool.
+- **Đồng bộ preset cho 100 TK:** preset chỉ áp cho tài khoản **đang có**, không tự tạo thêm. File nguồn <100 TK thì preview cảnh báo và nêu cách sửa. Để diễn tập: `ipplane accounts sample --count 100 --out D:\lab\100.yaml` (IP TEST-NET, không ghi đè file có sẵn) rồi trỏ `--accounts-file` hoặc `?` ▸ File tài khoản tới file đó.
