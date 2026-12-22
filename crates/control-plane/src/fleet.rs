@@ -429,15 +429,37 @@ impl<B: FleetBackend> Fleet<B> {
     /// # Errors
     /// Never today; reserved for journal failures.
     pub fn reconcile(&mut self) -> Result<bool, FleetError> {
-        if self.backend.armed() {
-            return Ok(false);
+        let mut did = false;
+        if !self.backend.armed() {
+            self.log
+                .push("dead-man expired: rules were removed, re-pushing now".into());
+            if let Err(e) = self.backend.resync() {
+                self.log.push(format!("resync failed: {e}"));
+            }
+            did = true;
         }
-        self.log
-            .push("dead-man expired: rules were removed, re-pushing now".into());
-        if let Err(e) = self.backend.resync() {
-            self.log.push(format!("resync failed: {e}"));
+        // A dead account whose kill failed earlier is still leaking: try again.
+        let pending: Vec<AccountId> = self
+            .plan
+            .entries
+            .iter()
+            .filter(|e| {
+                let st = &self.state[&e.id];
+                e.lane.is_some()
+                    && e.profile.killswitch != ProfileKillMode::Off
+                    && !st.blocked
+                    && matches!(
+                        st.session,
+                        SessionState::Failover | SessionState::Quarantined
+                    )
+            })
+            .map(|e| e.id.clone())
+            .collect();
+        for who in pending {
+            did = true;
+            self.kill_lane_if_configured(&who)?;
         }
-        Ok(true)
+        Ok(did)
     }
 
     /// Release the lane first; only a released (or never blocked) account becomes Active.
@@ -1085,6 +1107,29 @@ mod tests {
             (1, 0, 1)
         );
         assert_eq!(by("ungrouped").accounts, 2);
+    }
+
+    #[test]
+    fn failed_kill_is_retried_on_the_next_reconcile() {
+        let (mut fleet, fake, _c) = running();
+        fake.fail_kill.lock().unwrap().push("acc_us_01".into());
+        fleet.on_signal(&id("acc_us_01"), &netfail()).unwrap();
+        assert!(
+            !row(&fleet.status(), "acc_us_01").lane_blocked,
+            "kill failed"
+        );
+        assert!(
+            fleet.reconcile().unwrap(),
+            "retry attempted (still failing)"
+        );
+        assert!(!row(&fleet.status(), "acc_us_01").lane_blocked);
+        fake.fail_kill.lock().unwrap().clear();
+        assert!(fleet.reconcile().unwrap());
+        assert!(
+            row(&fleet.status(), "acc_us_01").lane_blocked,
+            "retry succeeded"
+        );
+        assert!(!fleet.reconcile().unwrap(), "nothing left to repair");
     }
 
     #[test]
