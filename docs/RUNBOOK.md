@@ -47,22 +47,23 @@ Kiểm tra: `netsh wfp show filters` rồi tìm `ipplane`.
 - Kill lane theo egress IP:cổng của account; chưa lọc theo ứng dụng/tiến trình.
 - Test WFP thật chạy trên máy ảo CI của GitHub; hãy thử trên máy bạn bằng 1–2 account trước khi bật cả 100.
 
-## Giao diện (GUI) — v0.1
+## Giao diện (GUI)
 
-Thư mục `app/` (React 18 + TypeScript + Tauri 2). Chạy thử giao diện với dữ liệu mô phỏng an toàn:
+Bản phát hành có `ipplane-gui.exe` cạnh `ipplane.exe`. **Chạy bằng quyền Administrator** (cần để cài rule WFP). Đặt `policy.toml`, `presets.toml`, `docs/accounts.yaml` cạnh file exe, hoặc đặt biến `IPPLANE_ROOT` trỏ tới thư mục đó.
 
-```powershell
-cd app
-npm ci
-npm run dev        # http://localhost:1420, dùng MockApi (không đụng WFP)
-npm test           # test store: xem trước diff, áp dụng, hoàn tác 1 chạm
-npm run tauri dev  # cửa sổ 680x920, nối lệnh Rust (cần IPPLANE_ROOT trỏ tới thư mục có policy.toml)
-```
+Nhóm tài khoản: thêm trường tùy chọn `group` vào từng tài khoản trong `docs/accounts.yaml`, ví dụ `group: ig`, `group: fb`. Nhóm tên `muse` hiện ở khối MUSE A.I.; các nhóm khác hiện thành từng dòng ở khối Social; tài khoản không có nhóm vào `ungrouped`.
 
-Trong cửa sổ Tauri: số liệu và `Chạy thử & kiểm tra` lấy từ `FleetPlan` thật; `DỌN WFP` chạy `ipplane-diag.exe --wfp-cleanup --force`.
+Cách các nút hoạt động:
+- Công tắc đội tài khoản: BẬT chạy `ipplane run` ngầm; TẮT gửi `quit` (gỡ khóa làn, gỡ bypass). Luôn có bước xem trước diff.
+- `Đồng bộ preset`: kiểm tra lại cấu hình rồi khởi động lại tiến trình để nạp preset mới. Trạng thái probation đang chạy sẽ mất.
+- Nút thử lại cách ly: gửi một nhịp `check <tài khoản> clean` cho từng tài khoản đang cách ly trong nhóm.
+- `DỌN WFP`: dừng tiến trình rồi chạy `ipplane-diag --wfp-cleanup --force`.
+- Nếu một lần khóa làn thất bại, nhịp kế tiếp tự thử lại; nếu rule bị gỡ do dead-man hết hạn, tự đẩy lại và ghi log.
 
-Giới hạn đã biết (v0.1):
-- Khóa làn, đồng bộ preset, bật/tắt đội, BLOCK cần tiến trình `ipplane run` đang chạy; GUI chưa điều khiển tiến trình đó nên các thao tác này bị từ chối kèm thông báo (không giả vờ đã áp dụng).
-- Khối Muse và Social dùng dữ liệu mặc định vì backend chưa có khái niệm nhóm mạng xã hội.
-- Chưa đóng gói trình cài đặt GUI; bản phát hành vẫn là CLI (`scripts/package.ps1`).
-- Nếu rule bị gỡ do dead-man hết hạn, `ipplane run` tự đẩy lại ở nhịp kế tiếp (có ghi log).
+Chạy thử giao diện không đụng WFP: `cd app; npm ci; npm run dev` (dùng dữ liệu mô phỏng); `npm test` chạy test store.
+
+Giới hạn đã biết:
+- Chặn toàn bộ lưu lượng tài khoản (BLOCK toàn cục) chưa có trong backend nên bị từ chối; chỉ có khóa theo từng làn.
+- Ping và thông lượng chưa có nguồn đo thật (hiển thị 0); chưa có thăm dò sức khỏe tự động (tín hiệu vào qua stdin hoặc GUI).
+- Chưa có trình cài đặt/Windows Service; `ipplane-gui.exe` là một file chạy trực tiếp.
+- Hoàn tác 1 chạm trong GUI chỉ đảo được công tắc đội; các thao tác khác do engine tự hoàn tác khi dừng.
