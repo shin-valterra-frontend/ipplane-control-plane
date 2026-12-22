@@ -22,6 +22,7 @@ export function App({ api, onClose }: { api: FleetApi; onClose?: () => void }) {
   const modal = useFleet(store, (x) => x.modal);
   const editor = useFleet(store, (x) => x.editor);
   const error = useFleet(store, (x) => x.error);
+  const notice = useFleet(store, (x) => x.notice);
   const lastApplied = useFleet(store, (x) => x.lastApplied);
   const [diag, setDiag] = useState<string | null>(null);
   const [help, setHelp] = useState(false);
@@ -90,6 +91,7 @@ export function App({ api, onClose }: { api: FleetApi; onClose?: () => void }) {
           ) : <div className="label">{vi.loading}</div>}
         </>
       )}
+      {notice && <div role="status" className="mono" style={{ fontSize: 11, color: "var(--healthy)" }}>{notice}</div>}
       {error && <div role="alert" className="mono" style={{ fontSize: 11, color: "var(--danger)" }}>{vi.errorPrefix}: {error}</div>}
       {help && !compact && (
         <HelpModal api={api} trayOnMinimize={tray} onToggleTray={(on) => void st.setTrayOnMinimize(on)} accountsFile={accountsFile} onSetAccountsFile={(p) => void st.setAccountsFile(p)} onClose={() => setHelp(false)} />
@@ -102,7 +104,15 @@ export function App({ api, onClose }: { api: FleetApi; onClose?: () => void }) {
       )}
       {modal && (
         <DryRunDiffModal modal={modal} canRollback={lastApplied !== null}
-          onConfirm={() => void st.confirm()} onCancel={st.cancel} onRollback={() => void st.rollbackLast()} />
+          onConfirm={() => void st.confirm()} onCancel={st.cancel} onRollback={() => void st.rollbackLast()}
+          onFix={(id) => {
+            const acc = s?.accountList.find((x) => x.id === id);
+            if (acc) {
+              st.cancel();
+              st.openEditor(acc);
+            }
+          }}
+          onRetry={() => void st.request(modal.action)} />
       )}
     </div>
   );

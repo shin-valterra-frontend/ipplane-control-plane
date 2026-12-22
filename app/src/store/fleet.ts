@@ -29,6 +29,8 @@ export interface FleetState {
   alwaysOnTop: boolean;
   trayOnMinimize: boolean;
   accountsFile: string | null;
+  /** One-line confirmation after a one-click action (e.g. turning the fleet on). */
+  notice: string | null;
   editor: EditorState | null;
   load(): Promise<void>;
   loadWindowState(): Promise<void>;
@@ -61,6 +63,7 @@ export function createFleetStore(api: FleetApi) {
     alwaysOnTop: false,
     trayOnMinimize: false,
     accountsFile: null,
+    notice: null,
     editor: null,
 
     async load() {
@@ -82,6 +85,21 @@ export function createFleetStore(api: FleetApi) {
 
     async request(action) {
       try {
+        set({ notice: null });
+        if (action.kind === "toggleFleet") {
+          // one click: turning off never needs a preview; turning on only stops to show problems
+          if (action.on) {
+            const result = await api.dryRun(action);
+            if (!result.ok || result.issues.length > 0) {
+              set({ modal: { action, result, stage: "preview" }, error: null });
+              return;
+            }
+          }
+          await api.apply(action);
+          set({ lastApplied: action, error: null, notice: action.on ? "Đã bật đội tài khoản." : "Đã tắt đội tài khoản." });
+          await get().load();
+          return;
+        }
         const result = await api.dryRun(action);
         set({ modal: { action, result, stage: "preview" }, error: null });
       } catch (e) {

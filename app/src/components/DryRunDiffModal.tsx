@@ -22,9 +22,13 @@ interface Props {
   onConfirm(): void;
   onCancel(): void;
   onRollback(): void;
+  /** Open the account editor for a blocking issue "<id>: ..." (quick fix). */
+  onFix?(accountId: string): void;
+  /** Run the preview again after fixing. */
+  onRetry?(): void;
 }
 
-export function DryRunDiffModal({ modal, canRollback, onConfirm, onCancel, onRollback }: Props) {
+export function DryRunDiffModal({ modal, canRollback, onConfirm, onCancel, onRollback, onFix, onRetry }: Props) {
   const { result, stage, action } = modal;
   const blocked = !result.ok || result.issues.length > 0;
   return (
@@ -42,7 +46,16 @@ export function DryRunDiffModal({ modal, canRollback, onConfirm, onCancel, onRol
         {result.issues.length > 0 && (
           <div role="alert" style={{ marginTop: 10, fontSize: 12, color: "var(--danger)" }}>
             <div className="label">{vi.issues}</div>
-            {result.issues.map((x) => <div key={x} className="mono">{x}</div>)}
+            <div style={{ margin: "2px 0 6px", color: "var(--text-2)" }}>{vi.blockedWhy(result.issues.length)}</div>
+            {result.issues.map((x) => {
+              const id = /^([\w.-]+):\s/.exec(x)?.[1];
+              return (
+                <div key={x} style={{ display: "flex", gap: 8, alignItems: "flex-start", marginBottom: 4 }}>
+                  <span className="mono" style={{ flex: 1, fontSize: 11 }}>{x}</span>
+                  {id && onFix && <button className="btn" onClick={() => onFix(id)}>{vi.quickFix}</button>}
+                </div>
+              );
+            })}
           </div>
         )}
         {(result.warnings ?? []).map((w) => (
@@ -56,7 +69,9 @@ export function DryRunDiffModal({ modal, canRollback, onConfirm, onCancel, onRol
           {stage === "preview" ? (
             <>
               <button className="btn" onClick={onCancel}>{vi.cancel}</button>
+              {blocked && onRetry && <button className="btn" onClick={onRetry}>{vi.retryPreview}</button>}
               <button className="btn primary" disabled={blocked} onClick={onConfirm}
+                title={blocked ? vi.applyLockedWhy : undefined}
                 style={{ opacity: blocked ? 0.4 : 1 }}>{vi.apply}</button>
             </>
           ) : (

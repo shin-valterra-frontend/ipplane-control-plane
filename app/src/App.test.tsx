@@ -47,6 +47,23 @@ describe("App", () => {
     await vi_waitFor(() => expect(api.poolCalls.some((c) => c.startsWith("apply:"))).toBe(true));
   });
 
+  it("a blocked fleet-on explains why Apply is locked and offers a quick fix that opens the account editor", async () => {
+    const api = new MockApi();
+    api.forceIssues = ["fb_002: proxy host res.example là tên miền và chưa có IP"];
+    render(<App api={api} onClose={() => {}} />);
+    await screen.findByText("Facebook");
+    const hero = screen.getAllByRole("switch")[0]!;
+    fireEvent.click(hero); // fleet starts ON: this turns it off in one click
+    await screen.findByText("Đã tắt đội tài khoản.");
+    fireEvent.click(screen.getAllByRole("switch")[0]!);
+    const dlg = await screen.findByRole("dialog", { name: /XEM TRƯỚC|Xem trước/i });
+    expect(dlg.textContent).toMatch(/Chưa thể bật: 1 tài khoản/);
+    expect((within(dlg).getByRole("button", { name: "Áp dụng" }) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(within(dlg).getByRole("button", { name: "Sửa nhanh" }));
+    await screen.findByRole("dialog", { name: /Sửa proxy/ });
+    expect(screen.queryByRole("dialog", { name: /XEM TRƯỚC|Xem trước/i })).toBeNull();
+  });
+
   it("title bar shows one TAILSCALE v6 pill with the prefix in its tooltip, and the WFP block states it", async () => {
     await open();
     const pill = screen.getByRole("button", { name: /TAILSCALE v6/ });

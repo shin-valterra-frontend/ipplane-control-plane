@@ -49,11 +49,52 @@ struct PoolArgs {
     yes: bool,
 }
 
+/// Options that take a value, so `normalize_args` does not mistake the value for a command.
+const VALUE_OPTS: [&str; 14] = [
+    "--root",
+    "--journal",
+    "--ttl-ms",
+    "--accounts-file",
+    "--id",
+    "--country",
+    "--subdivision",
+    "--city",
+    "--asn",
+    "--cidr",
+    "--proxy",
+    "--resolved-ip",
+    "--preset",
+    "--count",
+];
+
+/// Put the command words (`validate`, `pool list`, ...) first, so options may come before them
+/// (`ipplane --root C:\\x validate` works like `ipplane validate --root C:\\x`).
+fn normalize_args(args: &[String]) -> Vec<String> {
+    let (mut words, mut opts) = (Vec::new(), Vec::new());
+    let mut i = 0;
+    while i < args.len() {
+        let a = &args[i];
+        if a.starts_with("--") {
+            opts.push(a.clone());
+            if (VALUE_OPTS.contains(&a.as_str()) || a == "--out") && i + 1 < args.len() {
+                i += 1;
+                opts.push(args[i].clone());
+            }
+        } else {
+            words.push(a.clone());
+        }
+        i += 1;
+    }
+    words.extend(opts);
+    words
+}
+
 fn parse_opts(args: &[String]) -> Result<Opts, String> {
+    let args = normalize_args(args);
     let mut it = args.iter();
     let cmd = it.next().ok_or_else(|| USAGE.to_owned())?.clone();
     if !["validate", "plan", "run", "cleanup", "pool", "accounts"].contains(&cmd.as_str()) {
-        return Err(USAGE.to_owned());
+        return Err(format!("lệnh `{cmd}` không hợp lệ; {USAGE}"));
     }
     let sub = if cmd == "accounts" {
         match it.next().map(String::as_str) {
@@ -693,6 +734,39 @@ mod tests {
 
     fn a(s: &[&str]) -> Vec<String> {
         s.iter().map(|x| (*x).to_owned()).collect()
+    }
+
+    #[test]
+    fn options_may_come_before_the_command_and_a_bad_command_is_named() {
+        let o = parse_opts(&a(&[
+            "--root",
+            "C:\\ProgramData\\IppLane",
+            "pool",
+            "validate",
+        ]))
+        .unwrap();
+        assert_eq!(
+            (o.cmd.as_str(), o.sub.as_deref()),
+            ("pool", Some("validate"))
+        );
+        assert_eq!(o.root, PathBuf::from("C:\\ProgramData\\IppLane"));
+        let o = parse_opts(&a(&[
+            "--root",
+            "x",
+            "validate",
+            "--accounts-file",
+            "f.yaml",
+        ]))
+        .unwrap();
+        assert_eq!(o.cmd, "validate");
+        assert_eq!(o.accounts_file, Some(PathBuf::from("f.yaml")));
+        let o = parse_opts(&a(&[
+            "--out", "o.yaml", "accounts", "sample", "--count", "3",
+        ]))
+        .unwrap();
+        assert_eq!((o.count, o.out), (Some(3), Some(PathBuf::from("o.yaml"))));
+        let e = parse_opts(&a(&["--root", "x", "frobnicate"])).unwrap_err();
+        assert!(e.contains("`frobnicate`"), "{e}");
     }
 
     #[test]
