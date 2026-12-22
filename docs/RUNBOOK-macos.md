@@ -16,7 +16,7 @@ CI (job macOS, đang để chế độ thông tin) cố tạo `IppLane-<ver>-mac
 Tải bản `ipplane-<ver>-macos-arm64.tar.gz` (artifact của CI hoặc tự build bằng `bash scripts/package.sh`), rồi:
 
 ```bash
-cd ~/Downloads && tar xzf ipplane-0.1.1-macos-arm64.tar.gz && cd ipplane-0.1.1-macos-arm64
+cd ~/Downloads && tar xzf ipplane-0.1.2-macos-arm64.tar.gz && cd ipplane-0.1.2-macos-arm64
 xattr -dr com.apple.quarantine .   # bỏ cờ Gatekeeper cho file tải về
 ./ipplane validate --root .        # phải in: N account(s), 0 issue(s)
 ```
