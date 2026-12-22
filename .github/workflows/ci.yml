@@ -46,18 +46,29 @@ jobs:
       - name: Silent install, check files, uninstall (runner is Administrator)
         shell: pwsh
         run: |
+          $ErrorActionPreference = "Continue"
+          $fail = @()
           $setup = (Get-ChildItem dist -Filter "*-setup.exe" | Select-Object -First 1).FullName
-          Start-Process $setup -ArgumentList '/S' -Wait
-          $d = Join-Path $env:ProgramFiles "IppLane"
-          Get-ChildItem $d -Recurse | Select-Object -First 40 FullName
+          Write-Host "::notice::setup=$setup"
+          $p = Start-Process $setup -ArgumentList '/S' -Wait -PassThru
+          Write-Host "::notice::installer exit code $($p.ExitCode)"
+          $candidates = @((Join-Path $env:ProgramFiles "IppLane"), (Join-Path $env:LOCALAPPDATA "IppLane"), (Join-Path $env:LOCALAPPDATA "Programs\IppLane"))
+          $d = $candidates | Where-Object { Test-Path (Join-Path $_ "ipplane-app.exe") } | Select-Object -First 1
+          if (-not $d) { Write-Host "::error::app not found in: $($candidates -join ' | ')"; exit 1 }
+          Write-Host "::notice::installed at $d"
+          $list = (Get-ChildItem $d -Recurse -File | ForEach-Object { $_.FullName.Substring($d.Length) }) -join "; "
+          Write-Host "::notice::files: $list"
           foreach ($f in 'ipplane-app.exe','ipplane.exe','ipplane-diag.exe','defaults\policy.toml','defaults\presets.toml','defaults\docs\accounts.yaml','docs\USER_GUIDE.md') {
-            if (-not (Test-Path (Join-Path $d $f))) { throw "installer did not install $f" }
+            if (-not (Test-Path (Join-Path $d $f))) { $fail += "missing $f" }
           }
-          & "$d\ipplane.exe" validate --root "$d\defaults"
-          if ($LASTEXITCODE -notin 0,2,3) { throw "installed ipplane.exe validate failed ($LASTEXITCODE)" }
-          Start-Process (Join-Path $d "uninstall.exe") -ArgumentList '/S' -Wait
-          Start-Sleep -Seconds 3
-          if (Test-Path (Join-Path $d "ipplane-app.exe")) { throw "uninstall left the app behind" }
+          $out = & (Join-Path $d "ipplane.exe") validate --root (Join-Path $d "defaults") 2>&1 | Out-String
+          Write-Host "::notice::validate exit=$LASTEXITCODE out=$($out -replace '\r?\n',' / ')"
+          if ($LASTEXITCODE -notin 0,2,3) { $fail += "installed ipplane.exe validate exit $LASTEXITCODE" }
+          $un = Join-Path $d "uninstall.exe"
+          if (Test-Path $un) { Start-Process $un -ArgumentList '/S' -Wait; Start-Sleep -Seconds 5 } else { $fail += "no uninstall.exe" }
+          if (Test-Path (Join-Path $d "ipplane-app.exe")) { $fail += "uninstall left the app behind" }
+          foreach ($m in $fail) { Write-Host "::error::$m" }
+          if ($fail.Count -gt 0) { exit 1 }
       - uses: actions/upload-artifact@v4
         with:
           name: ipplane-windows-x64
