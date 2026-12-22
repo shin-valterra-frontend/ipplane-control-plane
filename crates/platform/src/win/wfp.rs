@@ -203,6 +203,7 @@ pub enum RailError {
 }
 
 impl RailError {
+    #[cfg_attr(not(windows), allow(dead_code))]
     fn op(self) -> &'static str {
         match self {
             Self::BlockBeforePermit => "rail: PERMIT must precede every BLOCK",

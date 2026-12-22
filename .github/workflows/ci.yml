@@ -86,3 +86,25 @@ jobs:
         env:
           IPPLANE_WFP_SMOKE: "1"
           IPPLANE_BIN: ${{ github.workspace }}/target/release
+  macos-arm64:
+    continue-on-error: true   # first real macOS runs: informational until proven
+    runs-on: macos-latest   # Apple silicon (arm64); macos-14 is 'not supported' for this account
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: "1.100.1"
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: brew install ripgrep
+      - run: cargo test --workspace --no-fail-fast
+      - name: Package (CLI + GUI)
+        run: WITH_GUI=1 bash scripts/package.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ipplane-macos-arm64
+          path: dist/*.tar.gz
+      - name: pf smoke (real pfctl, root, private anchor, documentation-range IP only)
+        run: sudo -E env "PATH=$PATH" "HOME=$HOME" IPPLANE_PF_SMOKE=1 cargo test -p ipplane-platform --test pf_smoke -- --nocapture

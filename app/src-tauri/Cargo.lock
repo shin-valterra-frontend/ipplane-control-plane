@@ -1528,6 +1528,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "007d6e6b91097094791302ccc6cd0588e0700ddac5c6829035bcd71eff4dc433"
 
 [[package]]
+name = "ipnetwork"
+version = "0.21.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cf370abdafd54d13e54a620e8c3e1145f28e46cc9d704bc6d94414559df41763"
+
+[[package]]
 name = "ipplane-app"
 version = "0.1.0"
 dependencies = [
@@ -1546,10 +1552,12 @@ dependencies = [
  "ed25519-dalek",
  "ipplane-domain",
  "ipplane-platform",
+ "maxminddb",
  "parking_lot",
  "rand_core",
  "serde",
  "serde_json",
+ "serde_yaml",
  "thiserror 1.0.69",
  "toml 0.8.23",
 ]
@@ -1785,6 +1793,18 @@ dependencies = [
  "log",
  "tendril",
  "web_atoms",
+]
+
+[[package]]
+name = "maxminddb"
+version = "0.34.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4c9e49a0173dbb414d493b4120723a2a833829d7f8bf71fd80b0466fdcd17a16"
+dependencies = [
+ "ipnetwork",
+ "memchr",
+ "serde",
+ "thiserror 2.0.21",
 ]
 
 [[package]]

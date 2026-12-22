@@ -1,5 +1,5 @@
 import type {
-  AccountDetail, DotState, DryRunResult, FleetApi, FleetSnapshot, PendingAction, RuleDiffLine,
+  AccountDetail, DotState, EditPayload, EditPreview, PoolEntry, ProbeOutcome, ViewMode, WindowState, DryRunResult, FleetApi, FleetSnapshot, PendingAction, RuleDiffLine,
 } from "./types";
 
 const REGIONS = ["US", "UK", "CA", "SG", "KR", "JP"];
@@ -14,6 +14,11 @@ function mockAccounts(group: string, n: number, dead: number): AccountDetail[] {
     state: i >= n - dead ? "Quarantined" : "Active",
     blocked: i >= n - dead,
     locked: i === 0 && group === "muse",
+    // a few honest-looking cases: mostly match, one mismatch, one unknown
+    detected: group === "fb" && i === 2 ? "US" : group === "ig" && i === 5 ? null : REGIONS[i % REGIONS.length]!,
+    verdict: group === "fb" && i === 2 ? "mismatch" : group === "ig" && i === 5 ? "unknown" : "match",
+    source: "db",
+    asn: null,
   }));
 }
 
@@ -21,6 +26,7 @@ function initialSnapshot(): FleetSnapshot {
   const matrix: DotState[] = Array.from({ length: 96 }, (_, i) =>
     i === 17 || i === 53 || i === 54 || i === 90 ? "warn" : "ok");
   return {
+    geoDb: "loaded",
     fleetOn: true,
     activeSessions: 100,
     online: 98,
@@ -79,6 +85,12 @@ export class MockApi implements FleetApi {
   rolledBack: PendingAction[] = [];
   forceIssues: string[] = [];
   failNext: string | null = null;
+  windowCalls: string[] = [];
+  window: WindowState = { x: null, y: null, viewMode: "full", alwaysOnTop: false, trayOnMinimize: false };
+  edits: EditPayload[] = [];
+  undone = 0;
+  /** Test hook: make every edit preview report these blocking reasons. */
+  blockEdits: string[] = [];
   /** Test hook: mutate the snapshot returned by getSnapshot. */
   override: ((s: FleetSnapshot) => void) | null = null;
   private snap = initialSnapshot();
@@ -111,6 +123,64 @@ export class MockApi implements FleetApi {
   async rollback(a: PendingAction): Promise<void> {
     this.rolledBack.push(a);
     this.mutate(a, true);
+  }
+
+  async getWindowState(): Promise<WindowState> { return { ...this.window }; }
+  async setViewMode(mode: ViewMode): Promise<void> { this.windowCalls.push(`setViewMode:${mode}`); this.window.viewMode = mode; }
+  async setAlwaysOnTop(on: boolean): Promise<void> { this.windowCalls.push(`setAlwaysOnTop:${on}`); this.window.alwaysOnTop = on; }
+  async minimizeWindow(): Promise<void> { this.windowCalls.push("minimize"); }
+  async closeWindow(): Promise<void> { this.windowCalls.push("close"); }
+
+  async probeAccount(id: string): Promise<ProbeOutcome> {
+    const a = this.snap.accountList.find((x) => x.id === id);
+    if (!a) throw new Error("không có tài khoản này");
+    const country = a.region === "UK" ? "UK" : a.region === "US" && a.verdict === "mismatch" ? "CA" : a.region;
+    a.detected = country; a.source = "probe"; a.asn = "AS64500 Mock ISP";
+    a.verdict = country === a.region ? "match" : "mismatch";
+    return {
+      country, exitIp: "198.51.100.7", asn: a.asn, declared: a.region,
+      verdict: country === a.region ? { kind: "match" } : { kind: "mismatch", declared: a.region, detected: country, label: `[Khai: ${a.region} | Thực: ${country}]` },
+    };
+  }
+
+  async getPool(): Promise<PoolEntry[]> {
+    return [
+      { name: "CA-resi-1", display: "socks5://***@198.51.100.7:1080", region: "CA" },
+      { name: "US-dc-2", display: "socks5://203.0.113.55:1080", region: "US" },
+    ];
+  }
+
+  async editPreview(req: EditPayload): Promise<EditPreview> {
+    const a = this.snap.accountList.find((x) => x.id === req.id);
+    if (!a) return { ok: false, error: "không có tài khoản này", diff: [], blocking: [], warnings: [], newLane: null, detected: null, verdict: { kind: "unknown" }, locked: false };
+    if (a.locked && !req.confirmLocked) {
+      return { ok: false, needsConfirm: true, error: "tài khoản khóa vùng (đảo F4): cần xác nhận riêng", diff: [], blocking: [], warnings: [], newLane: null, detected: null, verdict: { kind: "unknown" }, locked: true };
+    }
+    const region = req.region ?? a.region;
+    const detected = req.proxyUrl?.includes("198.51.100") ? "CA" : region;
+    const verdict = detected === region ? { kind: "match" as const } : { kind: "mismatch" as const, declared: region, detected, label: `[Khai: ${region} | Thực: ${detected}]` };
+    return {
+      ok: this.blockEdits.length === 0,
+      diff: [
+        { op: "remove", rule: `- {id: ${a.id}, region: ${a.region}, proxy_url: "socks5://***@${a.endpoint}"}` },
+        { op: "add", rule: `+ {id: ${a.id}, region: ${region}, proxy_url: "${req.proxyUrl ?? "(giữ nguyên)"}"}` },
+      ],
+      blocking: [...this.blockEdits],
+      warnings: verdict.kind === "mismatch" ? [`GeoIP lệch quốc gia ${verdict.label}`] : [],
+      newLane: "198.51.100.7:1080", detected, verdict, locked: a.locked,
+    };
+  }
+
+  async editApply(req: EditPayload): Promise<{ id: string; reloaded: boolean }> {
+    this.edits.push(req);
+    const a = this.snap.accountList.find((x) => x.id === req.id);
+    if (a && req.region) a.region = req.region;
+    return { id: req.id, reloaded: true };
+  }
+
+  async editUndo(): Promise<{ id: string; reloaded: boolean }> {
+    this.undone += 1;
+    return { id: this.edits.at(-1)?.id ?? "", reloaded: true };
   }
 
   async diagnostics(): Promise<string> {

@@ -43,6 +43,10 @@ pub enum Command {
     Status,
     /// One line of JSON for GUIs and scripts.
     Snapshot,
+    /// Re-read the config files and apply one account's change to the running fleet.
+    ReloadAccount {
+        account: String,
+    },
     Log,
     Quit,
     Signal {
@@ -64,6 +68,9 @@ pub fn parse_command(line: &str) -> Result<Command, String> {
     match words.as_slice() {
         ["status"] => Ok(Command::Status),
         ["snapshot"] => Ok(Command::Snapshot),
+        ["reload-account", account] => Ok(Command::ReloadAccount {
+            account: (*account).to_owned(),
+        }),
         ["log"] => Ok(Command::Log),
         ["quit" | "exit"] => Ok(Command::Quit),
         ["signal", account, kind] => {
@@ -104,6 +111,9 @@ pub fn execute<B: FleetBackend>(fleet: &mut Fleet<B>, cmd: &Command) -> Result<S
     match cmd {
         Command::Quit => Ok("bye".to_owned()),
         Command::Log => Ok(fleet.log().join("\n")),
+        Command::ReloadAccount { account } => fleet
+            .reload_account(&AccountId(account.clone()))
+            .map_err(|e| e.to_string()),
         Command::Snapshot => {
             let rows = fleet.status();
             let groups: Vec<serde_json::Value> = fleet
@@ -241,8 +251,7 @@ pub fn single_address(addrs: &[IpAddr]) -> Option<IpAddr> {
 }
 
 fn host_port(url: &str) -> Option<(String, u16)> {
-    let rest = url.split_once("://")?.1;
-    let hostport = rest.split(['/', '?']).next()?;
+    let hostport = ipplane_domain::killswitch::proxy_authority(url)?;
     let (host, port) = hostport.rsplit_once(':')?;
     Some((host.to_owned(), port.parse().ok()?))
 }
@@ -256,11 +265,37 @@ pub fn load_fleet_config(
     root: &Path,
     resolve: &dyn Fn(&str, u16) -> Option<IpAddr>,
 ) -> Result<FleetConfig, String> {
+    // policy and presets first, so their errors are reported before the accounts file's
     let policy = load_policy(&root.join("policy.toml")).map_err(|e| format!("policy.toml: {e}"))?;
     let presets =
         load_presets(&root.join("presets.toml")).map_err(|e| format!("presets.toml: {e}"))?;
     let accounts = load_accounts(&root.join("docs/accounts.yaml"))
         .map_err(|e| format!("accounts.yaml: {e}"))?;
+    Ok(assemble(policy, presets, accounts, resolve))
+}
+
+/// Like [`load_fleet_config`] but with the accounts supplied by the caller (for previewing an
+/// edit before it is written to disk). `policy.toml` and `presets.toml` are read from `root`.
+///
+/// # Errors
+/// A message naming the file that could not be loaded or validated.
+pub fn build_fleet_config(
+    root: &Path,
+    accounts: Vec<ipplane_domain::accounts_loader::Account>,
+    resolve: &dyn Fn(&str, u16) -> Option<IpAddr>,
+) -> Result<FleetConfig, String> {
+    let policy = load_policy(&root.join("policy.toml")).map_err(|e| format!("policy.toml: {e}"))?;
+    let presets =
+        load_presets(&root.join("presets.toml")).map_err(|e| format!("presets.toml: {e}"))?;
+    Ok(assemble(policy, presets, accounts, resolve))
+}
+
+fn assemble(
+    policy: crate::policy::Policy,
+    presets: ipplane_domain::profile::Presets,
+    accounts: Vec<ipplane_domain::accounts_loader::Account>,
+    resolve: &dyn Fn(&str, u16) -> Option<IpAddr>,
+) -> FleetConfig {
     let mut resolved: HashMap<AccountId, IpAddr> = HashMap::new();
     let mut cache: HashMap<(String, u16), Option<IpAddr>> = HashMap::new();
     for acc in &accounts {
@@ -275,12 +310,12 @@ pub fn load_fleet_config(
             }
         }
     }
-    Ok(FleetConfig {
+    FleetConfig {
         accounts,
         presets,
         policy,
         resolved,
-    })
+    }
 }
 
 /// Drive the fleet from a stream of command lines until `quit` or the input closes, renewing the
@@ -372,6 +407,66 @@ mod tests {
         let cfg = load_fleet_config(dir, &|_, _| None).unwrap();
         let plan = FleetPlan::build(&cfg).unwrap();
         Fleet::start(plan, Null, Arc::new(ManualClock::new(1_000_000)), None).unwrap()
+    }
+
+    #[test]
+    fn reload_account_command_applies_the_file_change_to_one_account() {
+        let dir = std::env::temp_dir().join(format!("ipplane-reload-{}", std::process::id()));
+        write_config(&dir, "socks5://203.0.113.20:1080");
+        let mut fleet = fleet_from(&dir);
+        let root = dir.clone();
+        fleet.set_reloader(Box::new(move || {
+            let cfg = load_fleet_config(&root, &|_, _| None)?;
+            FleetPlan::build(&cfg).map_err(|e| e.to_string())
+        }));
+        assert_eq!(
+            parse_command("reload-account acc_a").unwrap(),
+            Command::ReloadAccount {
+                account: "acc_a".into()
+            }
+        );
+        // the operator edits the file, then the GUI sends the command
+        let f = dir.join("docs/accounts.yaml");
+        let y = std::fs::read_to_string(&f)
+            .unwrap()
+            .replace("203.0.113.20", "203.0.113.77");
+        std::fs::write(&f, y).unwrap();
+        let out = execute(
+            &mut fleet,
+            &Command::ReloadAccount {
+                account: "acc_a".into(),
+            },
+        )
+        .unwrap();
+        assert!(out.contains("203.0.113.77:1080"), "{out}");
+        let snap: serde_json::Value =
+            serde_json::from_str(&execute(&mut fleet, &Command::Snapshot).unwrap()).unwrap();
+        let a = snap["accounts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|x| x["id"] == "acc_a")
+            .unwrap()
+            .clone();
+        assert_eq!(a["ip"], "203.0.113.77");
+        assert!(execute(
+            &mut fleet,
+            &Command::ReloadAccount {
+                account: "nope".into()
+            }
+        )
+        .is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn host_port_ignores_credentials() {
+        assert_eq!(
+            host_port("socks5://user:s3cret@proxy.example:1080/x"),
+            Some(("proxy.example".to_owned(), 1080))
+        );
+        assert_eq!(host_port("socks5://h:9"), Some(("h".to_owned(), 9)));
+        assert_eq!(host_port("garbage"), None);
     }
 
     #[test]

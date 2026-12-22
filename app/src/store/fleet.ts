@@ -1,6 +1,8 @@
 import { createStore } from "zustand/vanilla";
 import { useStore } from "zustand";
-import type { DryRunResult, FleetApi, FleetSnapshot, PendingAction } from "../api/types";
+import type {
+  AccountDetail, DryRunResult, EditPayload, EditPreview, FleetApi, FleetSnapshot, PendingAction, ViewMode,
+} from "../api/types";
 
 export interface ModalState {
   action: PendingAction;
@@ -8,18 +10,39 @@ export interface ModalState {
   stage: "preview" | "applied";
 }
 
+export interface EditorState {
+  account: AccountDetail;
+  stage: "form" | "preview" | "applied";
+  /** The payload that produced `preview`: applying sends exactly this. */
+  draft: EditPayload | null;
+  preview: EditPreview | null;
+  needsConfirm: boolean;
+  error: string | null;
+}
+
 export interface FleetState {
   snapshot: FleetSnapshot | null;
   error: string | null;
   modal: ModalState | null;
   lastApplied: PendingAction | null;
-  mini: boolean;
+  viewMode: ViewMode;
+  alwaysOnTop: boolean;
+  editor: EditorState | null;
   load(): Promise<void>;
+  loadWindowState(): Promise<void>;
   request(a: PendingAction): Promise<void>;
   confirm(): Promise<void>;
   cancel(): void;
   rollbackLast(): Promise<void>;
-  setMini(v: boolean): void;
+  setViewMode(mode: ViewMode): Promise<void>;
+  setAlwaysOnTop(on: boolean): Promise<void>;
+  minimize(): Promise<void>;
+  probe(id: string): Promise<void>;
+  openEditor(account: AccountDetail): void;
+  closeEditor(): void;
+  previewEdit(fields: Omit<EditPayload, "id">): Promise<void>;
+  applyEdit(): Promise<void>;
+  undoEdit(): Promise<void>;
 }
 
 const msg = (e: unknown) => (e instanceof Error ? e.message : String(e));
@@ -30,11 +53,22 @@ export function createFleetStore(api: FleetApi) {
     error: null,
     modal: null,
     lastApplied: null,
-    mini: false,
+    viewMode: "full",
+    alwaysOnTop: false,
+    editor: null,
 
     async load() {
       try {
         set({ snapshot: await api.getSnapshot(), error: null });
+      } catch (e) {
+        set({ error: msg(e) });
+      }
+    },
+
+    async loadWindowState() {
+      try {
+        const w = await api.getWindowState();
+        set({ viewMode: w.viewMode, alwaysOnTop: w.alwaysOnTop });
       } catch (e) {
         set({ error: msg(e) });
       }
@@ -77,8 +111,89 @@ export function createFleetStore(api: FleetApi) {
       }
     },
 
-    setMini(v) {
-      set({ mini: v });
+    async setViewMode(mode) {
+      try {
+        await api.setViewMode(mode);
+        set({ viewMode: mode });
+      } catch (e) {
+        set({ error: msg(e) });
+      }
+    },
+
+    async setAlwaysOnTop(on) {
+      try {
+        await api.setAlwaysOnTop(on);
+        set({ alwaysOnTop: on });
+      } catch (e) {
+        set({ error: msg(e) });
+      }
+    },
+
+    async minimize() {
+      try {
+        await api.minimizeWindow();
+      } catch (e) {
+        set({ error: msg(e) });
+      }
+    },
+
+    async probe(id) {
+      try {
+        await api.probeAccount(id);
+        await get().load();
+      } catch (e) {
+        set({ error: msg(e) });
+      }
+    },
+
+    openEditor(account) {
+      set({ editor: { account, stage: "form", draft: null, preview: null, needsConfirm: false, error: null } });
+    },
+
+    closeEditor() {
+      set({ editor: null });
+    },
+
+    async previewEdit(fields) {
+      const ed = get().editor;
+      if (!ed) return;
+      const draft: EditPayload = { id: ed.account.id, ...fields };
+      try {
+        const preview = await api.editPreview(draft);
+        if (preview.needsConfirm) {
+          set({ editor: { ...ed, stage: "form", draft: null, preview: null, needsConfirm: true, error: preview.error ?? null } });
+        } else if (preview.error) {
+          set({ editor: { ...ed, stage: "form", draft: null, preview: null, needsConfirm: false, error: preview.error } });
+        } else {
+          set({ editor: { ...ed, stage: "preview", draft, preview, needsConfirm: ed.needsConfirm, error: null } });
+        }
+      } catch (e) {
+        set({ editor: { ...ed, error: msg(e) } });
+      }
+    },
+
+    async applyEdit() {
+      const ed = get().editor;
+      if (!ed || ed.stage !== "preview" || !ed.preview?.ok || !ed.draft) return;
+      try {
+        await api.editApply(ed.draft);
+        set({ editor: { ...ed, stage: "applied", error: null } });
+        await get().load();
+      } catch (e) {
+        set({ editor: { ...ed, error: msg(e) } });
+      }
+    },
+
+    async undoEdit() {
+      try {
+        await api.editUndo();
+        set({ editor: null });
+        await get().load();
+      } catch (e) {
+        const ed = get().editor;
+        if (ed) set({ editor: { ...ed, error: msg(e) } });
+        else set({ error: msg(e) });
+      }
     },
   }));
 }

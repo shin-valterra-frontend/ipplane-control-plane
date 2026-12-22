@@ -303,7 +303,11 @@ struct AccState {
 }
 
 /// The running fleet: per-account isolation, blast pause, probation recovery, rollback.
+/// Rebuilds the plan from the config files on disk (for `reload_account`).
+pub type Reloader = Box<dyn Fn() -> Result<FleetPlan, String>>;
+
 pub struct Fleet<B: FleetBackend> {
+    reloader: Option<Reloader>,
     plan: FleetPlan,
     backend: B,
     clock: Arc<dyn Clock>,
@@ -347,6 +351,7 @@ impl<B: FleetBackend> Fleet<B> {
             })
             .collect();
         let mut fleet = Self {
+            reloader: None,
             guard: CanaryGuard::new(ipplane_domain::canary::CanaryPolicy::default()),
             isolator: AsnIsolator::new(ASN_THRESHOLD, ASN_WINDOW_MS),
             plan,
@@ -643,6 +648,87 @@ impl<B: FleetBackend> Fleet<B> {
                 }
             })
             .collect()
+    }
+
+    /// Install the function that rebuilds the plan from the files on disk.
+    pub fn set_reloader(&mut self, r: Reloader) {
+        self.reloader = Some(r);
+    }
+
+    /// Re-read the config and apply the change of **one** account (its proxy, region, lane and
+    /// profile) to the running fleet, leaving every other account, its state and its lane
+    /// untouched. A blocked lane is moved: the old block is released, the new lane is blocked.
+    ///
+    /// Refused (nothing changes) when the new config leaves the account without a safe lane, makes
+    /// any other account worse, or the old block cannot be released.
+    ///
+    /// # Errors
+    /// [`FleetError::UnknownAccount`], or [`FleetError::Backend`] with the reason it was refused.
+    pub fn reload_account(&mut self, who: &AccountId) -> Result<String, FleetError> {
+        let reloader = self
+            .reloader
+            .as_ref()
+            .ok_or_else(|| FleetError::Backend("không có bộ nạp lại cấu hình".into()))?;
+        let new_plan = reloader().map_err(FleetError::Backend)?;
+        let idx = self
+            .plan
+            .entries
+            .iter()
+            .position(|e| &e.id == who)
+            .ok_or_else(|| FleetError::UnknownAccount(who.clone()))?;
+        let new_entry = new_plan
+            .entries
+            .iter()
+            .find(|e| &e.id == who)
+            .ok_or_else(|| FleetError::UnknownAccount(who.clone()))?
+            .clone();
+        if new_entry.lane.is_none() {
+            return Err(FleetError::Backend(format!(
+                "{}: cấu hình mới không có làn an toàn ({}); giữ nguyên cấu hình cũ",
+                who.0,
+                new_entry.issues.join("; ")
+            )));
+        }
+        for old in &self.plan.entries {
+            if &old.id == who {
+                continue;
+            }
+            let worse = new_plan
+                .entries
+                .iter()
+                .find(|n| n.id == old.id)
+                .is_some_and(|n| n.issues.len() > old.issues.len());
+            if worse {
+                return Err(FleetError::Backend(format!(
+                    "{}: cấu hình mới làm xấu đi tài khoản {} (ví dụ trùng làn); giữ nguyên cấu hình cũ",
+                    who.0, old.id.0
+                )));
+            }
+        }
+        if self.state.get(who).is_some_and(|s| s.blocked) {
+            self.release_lane(who)?;
+            if self.state.get(who).is_some_and(|s| s.blocked) {
+                return Err(FleetError::Backend(format!(
+                    "{}: không gỡ được khóa làn cũ; giữ nguyên cấu hình cũ",
+                    who.0
+                )));
+            }
+        }
+        self.plan.entries[idx] = new_entry;
+        let dead = matches!(
+            self.state[who].session,
+            SessionState::Failover | SessionState::Quarantined
+        );
+        if dead {
+            self.kill_lane_if_configured(who)?;
+        }
+        let lane = self.plan.entries[idx]
+            .lane
+            .as_ref()
+            .map(|l| format!("{}:{}", l.ip, l.port));
+        let msg = format!("{}: reloaded, lane {}", who.0, lane.unwrap_or_default());
+        self.log.push(msg.clone());
+        Ok(msg)
     }
 
     /// Whether the backend's rules are currently in force.
@@ -1250,6 +1336,139 @@ mod tests {
         assert_eq!(proxy_endpoint("garbage"), "?");
     }
 
+    fn reloader_with(edit: impl Fn(&mut FleetConfig) + 'static) -> Reloader {
+        Box::new(move || {
+            let mut cfg = config(ACCOUNTS);
+            edit(&mut cfg);
+            FleetPlan::build(&cfg).map_err(|e| e.to_string())
+        })
+    }
+
+    fn set_proxy(cfg: &mut FleetConfig, who: &str, url: &str) {
+        cfg.accounts
+            .iter_mut()
+            .find(|a| a.id.0 == who)
+            .unwrap()
+            .proxy_url = url.into();
+    }
+
+    #[test]
+    fn reload_moves_a_blocked_lane_for_one_account_only() {
+        let (mut fleet, fake, _c) = running();
+        fleet.on_signal(&id("acc_us_01"), &netfail()).unwrap();
+        fleet.on_signal(&id("acc_ca_01"), &netfail()).unwrap();
+        let before = fake.events().len();
+        fleet.set_reloader(reloader_with(|c| {
+            set_proxy(c, "acc_us_01", "socks5://203.0.113.200:1080")
+        }));
+        let msg = fleet.reload_account(&id("acc_us_01")).unwrap();
+        assert!(msg.contains("203.0.113.200:1080"), "{msg}");
+        let ev = fake.events()[before..].to_vec();
+        assert_eq!(
+            ev,
+            ["release:acc_us_01", "kill:acc_us_01"],
+            "only that account touched: {ev:?}"
+        );
+        let r = fleet.status();
+        assert!(row(&r, "acc_us_01").lane_blocked);
+        assert!(
+            row(&r, "acc_ca_01").lane_blocked,
+            "the other dead account stays blocked"
+        );
+        assert_eq!(row(&r, "acc_us_01").state, SessionState::Failover);
+    }
+
+    #[test]
+    fn reload_of_a_healthy_account_changes_no_rules() {
+        let (mut fleet, fake, _c) = running();
+        let before = fake.events().len();
+        fleet.set_reloader(reloader_with(|c| {
+            set_proxy(c, "acc_us_01", "socks5://203.0.113.201:1080")
+        }));
+        fleet.reload_account(&id("acc_us_01")).unwrap();
+        assert_eq!(fake.events().len(), before);
+        // a later failure now blocks the NEW lane
+        fleet.on_signal(&id("acc_us_01"), &netfail()).unwrap();
+        assert!(fake.events().contains(&"kill:acc_us_01".to_string()));
+    }
+
+    #[test]
+    fn reload_is_refused_when_the_new_lane_is_unsafe_and_nothing_changes() {
+        let (mut fleet, fake, _c) = running();
+        fleet.on_signal(&id("acc_us_01"), &netfail()).unwrap();
+        let before = fake.events().len();
+        // unresolved hostname: no lane
+        fleet.set_reloader(reloader_with(|c| {
+            set_proxy(c, "acc_us_01", "socks5://nowhere.example:1080");
+            c.resolved.remove(&id("acc_us_01"));
+        }));
+        let e = fleet
+            .reload_account(&id("acc_us_01"))
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("không có làn an toàn"), "{e}");
+        // lands on a Tailscale address: refused by the rails
+        fleet.set_reloader(reloader_with(|c| {
+            set_proxy(c, "acc_us_01", "socks5://100.64.1.2:1080")
+        }));
+        assert!(fleet.reload_account(&id("acc_us_01")).is_err());
+        assert_eq!(
+            fake.events().len(),
+            before,
+            "no backend call, old block kept"
+        );
+        assert!(row(&fleet.status(), "acc_us_01").lane_blocked);
+    }
+
+    #[test]
+    fn reload_is_refused_when_it_would_collide_with_another_account() {
+        let (mut fleet, fake, _c) = running();
+        let before = fake.events().len();
+        // acc_ca_01 gets the lane of acc_us_01 (203.0.113.11 in `config`)
+        fleet.set_reloader(reloader_with(|c| {
+            set_proxy(c, "acc_ca_01", "socks5://203.0.113.11:1080")
+        }));
+        let cfg = config(ACCOUNTS);
+        let us_ip = cfg.resolved[&id("acc_us_01")];
+        fleet.set_reloader(reloader_with(move |c| {
+            set_proxy(c, "acc_ca_01", &format!("socks5://{us_ip}:1080"))
+        }));
+        let e = fleet
+            .reload_account(&id("acc_ca_01"))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            e.contains("không có làn an toàn") || e.contains("làm xấu"),
+            "{e}"
+        );
+        assert_eq!(fake.events().len(), before);
+    }
+
+    #[test]
+    fn reload_keeps_the_old_config_when_the_old_block_cannot_be_released() {
+        let (mut fleet, fake, _c) = running();
+        fleet.on_signal(&id("acc_us_01"), &netfail()).unwrap();
+        fake.fail_release.lock().unwrap().push("acc_us_01".into());
+        fleet.set_reloader(reloader_with(|c| {
+            set_proxy(c, "acc_us_01", "socks5://203.0.113.200:1080")
+        }));
+        assert!(fleet.reload_account(&id("acc_us_01")).is_err());
+        assert!(row(&fleet.status(), "acc_us_01").lane_blocked);
+        let old_ip = config(ACCOUNTS).resolved[&id("acc_us_01")];
+        assert_eq!(fleet.plan.entries[1].lane.as_ref().unwrap().ip, old_ip);
+    }
+
+    #[test]
+    fn reload_without_a_reloader_or_for_an_unknown_account_is_an_error() {
+        let (mut fleet, _f, _c) = running();
+        assert!(fleet.reload_account(&id("acc_us_01")).is_err());
+        fleet.set_reloader(reloader_with(|_| {}));
+        assert!(matches!(
+            fleet.reload_account(&id("nope")),
+            Err(FleetError::UnknownAccount(_))
+        ));
+    }
+
     #[test]
     fn duplicate_account_ids_are_fatal() {
         let mut cfg = config(ACCOUNTS);
@@ -1323,6 +1542,7 @@ mod tests {
     }
 }
 
+pub use pf_backend::{Guard, PfFleetBackend};
 #[cfg(windows)]
 pub use windows_backend::WfpFleetBackend;
 
@@ -1441,6 +1661,342 @@ mod windows_backend {
                 Some(k) => k.disarm().map(|_| ()).map_err(|e| e.to_string()),
                 None => Ok(()),
             }
+        }
+    }
+}
+
+/// macOS backend: the same rule model as WFP rendered into a `pf` anchor. pf rules survive a
+/// crashed process, so a separate watchdog process (the [`Guard`]) flushes the anchor when the
+/// heartbeat stops or this process disappears. Compiled on every OS so it is tested everywhere; only [`PfFleetBackend::system`] touches the machine.
+mod pf_backend {
+    use ipplane_domain::accounts_loader::AccountId;
+    use ipplane_domain::killswitch::{KillPlan, LaneBlock};
+    use ipplane_domain::quarantine::BypassSet;
+    use ipplane_platform::pf::{PfEngine, Runner, SysRunner, ANCHOR};
+    use ipplane_platform::win::wfp::{filter_specs, kill_specs};
+    use parking_lot::Mutex;
+
+    use super::FleetBackend;
+
+    /// Handle to the dead-man watchdog.
+    pub trait Guard: Send {
+        /// Renew the lease.
+        fn beat(&mut self);
+        /// Whether the watchdog is still running (false once it has flushed the rules).
+        fn alive(&mut self) -> bool;
+    }
+
+    type Spawn = Box<dyn Fn(u64) -> Result<Box<dyn Guard>, String> + Send + Sync>;
+
+    /// [`FleetBackend`] over pf.
+    pub struct PfFleetBackend<R: Runner> {
+        engine: PfEngine<R>,
+        ttl_ms: u64,
+        spawn: Spawn,
+        guard: Mutex<Option<Box<dyn Guard>>>,
+        bypass: Option<BypassSet>,
+        blocks: Vec<LaneBlock>,
+    }
+
+    impl<R: Runner> PfFleetBackend<R> {
+        /// Backend over `engine`; `spawn` starts a watchdog with the given TTL.
+        ///
+        /// # Errors
+        /// A message if `ttl_ms` is zero.
+        pub fn new(
+            engine: PfEngine<R>,
+            ttl_ms: u64,
+            spawn: impl Fn(u64) -> Result<Box<dyn Guard>, String> + Send + Sync + 'static,
+        ) -> Result<Self, String> {
+            if ttl_ms == 0 {
+                return Err("dead-man TTL must be greater than zero".into());
+            }
+            Ok(Self {
+                engine,
+                ttl_ms,
+                spawn: Box::new(spawn),
+                guard: Mutex::new(None),
+                bypass: None,
+                blocks: Vec::new(),
+            })
+        }
+
+        /// Renew the dead-man lease; call at least every `ttl_ms / 3`.
+        pub fn heartbeat(&self) {
+            if let Some(g) = self.guard.lock().as_mut() {
+                g.beat();
+            }
+        }
+
+        fn push(&self) -> Result<(), String> {
+            let Some(bypass) = &self.bypass else {
+                return Err("bypass is not installed".into());
+            };
+            let specs = if self.blocks.is_empty() {
+                filter_specs(bypass)
+            } else {
+                kill_specs(
+                    bypass,
+                    &KillPlan {
+                        blocks: self.blocks.clone(),
+                        ttl_ms: self.ttl_ms,
+                    },
+                )
+            };
+            self.engine
+                .replace(&specs)
+                .map(|_| ())
+                .map_err(|e| e.to_string())
+        }
+
+        fn start_guard(&self) -> Result<(), String> {
+            *self.guard.lock() = Some((self.spawn)(self.ttl_ms)?);
+            Ok(())
+        }
+    }
+
+    impl PfFleetBackend<SysRunner> {
+        /// Real pf (needs root) with this executable's `pf-watchdog` subcommand as the guard.
+        ///
+        /// # Errors
+        /// A message if `ttl_ms` is zero.
+        pub fn system(ttl_ms: u64) -> Result<Self, String> {
+            Self::new(PfEngine::new(SysRunner, ANCHOR), ttl_ms, spawn_system_guard)
+        }
+    }
+
+    struct ChildGuard {
+        child: std::process::Child,
+        stdin: std::process::ChildStdin,
+    }
+
+    impl Guard for ChildGuard {
+        fn beat(&mut self) {
+            use std::io::Write;
+            let _ = self
+                .stdin
+                .write_all(b"\n")
+                .and_then(|()| self.stdin.flush());
+        }
+        fn alive(&mut self) -> bool {
+            matches!(self.child.try_wait(), Ok(None))
+        }
+    }
+
+    fn spawn_system_guard(ttl_ms: u64) -> Result<Box<dyn Guard>, String> {
+        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+        let mut child = std::process::Command::new(exe)
+            .args([
+                "pf-watchdog",
+                "--ttl-ms",
+                &ttl_ms.to_string(),
+                "--anchor",
+                ANCHOR,
+            ])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .map_err(|e| format!("cannot start the pf watchdog: {e}"))?;
+        let stdin = child.stdin.take().ok_or("watchdog stdin unavailable")?;
+        Ok(Box::new(ChildGuard { child, stdin }))
+    }
+
+    impl<R: Runner> FleetBackend for PfFleetBackend<R> {
+        fn install_bypass(&mut self, bypass: &BypassSet) -> Result<(), String> {
+            self.engine
+                .install(&filter_specs(bypass))
+                .map_err(|e| e.to_string())?;
+            self.bypass = Some(bypass.clone());
+            if let Err(e) = self.start_guard() {
+                // Never leave rules without a watchdog.
+                let _ = self.engine.remove_all();
+                return Err(e);
+            }
+            Ok(())
+        }
+
+        fn armed(&self) -> bool {
+            self.guard.lock().as_mut().is_some_and(|g| g.alive())
+        }
+
+        fn resync(&mut self) -> Result<(), String> {
+            self.start_guard()?;
+            self.push()
+        }
+
+        fn kill_lane(&mut self, block: &LaneBlock) -> Result<(), String> {
+            self.blocks.retain(|b| b.account != block.account);
+            self.blocks.push(block.clone());
+            self.push()
+                .inspect_err(|_| self.blocks.retain(|b| b.account != block.account))
+        }
+
+        fn release_lane(&mut self, account: &AccountId) -> Result<(), String> {
+            let before = self.blocks.clone();
+            self.blocks.retain(|b| &b.account != account);
+            self.push().inspect_err(|_| self.blocks = before)
+        }
+
+        fn remove_all(&mut self) -> Result<(), String> {
+            self.blocks.clear();
+            self.engine
+                .remove_all()
+                .map(|_| ())
+                .map_err(|e| e.to_string())?;
+            *self.guard.lock() = None; // closing its stdin lets the watchdog exit
+            Ok(())
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use ipplane_platform::pf::PfError;
+        use std::sync::Arc;
+
+        #[derive(Clone, Default)]
+        struct FakePf {
+            loads: Arc<Mutex<Vec<String>>>,
+            flushed: Arc<Mutex<u32>>,
+            fail_load: Arc<Mutex<bool>>,
+        }
+
+        impl Runner for FakePf {
+            fn pfctl(&self, args: &[&str], stdin: Option<&str>) -> Result<String, String> {
+                match args {
+                    ["-E"] => Ok("Token : 7\n".into()),
+                    ["-a", _, "-f", "-"] => {
+                        if *self.fail_load.lock() {
+                            return Err("load failed".into());
+                        }
+                        self.loads.lock().push(stdin.unwrap_or("").to_owned());
+                        Ok(String::new())
+                    }
+                    ["-a", _, "-F", "all"] => {
+                        *self.flushed.lock() += 1;
+                        Ok(String::new())
+                    }
+                    _ => Ok(String::new()),
+                }
+            }
+        }
+
+        #[derive(Clone, Default)]
+        struct GuardState {
+            beats: Arc<Mutex<u32>>,
+            alive: Arc<Mutex<bool>>,
+            spawned: Arc<Mutex<u32>>,
+        }
+
+        struct FakeGuard(GuardState);
+        impl Guard for FakeGuard {
+            fn beat(&mut self) {
+                *self.0.beats.lock() += 1;
+            }
+            fn alive(&mut self) -> bool {
+                *self.0.alive.lock()
+            }
+        }
+
+        fn bypass() -> BypassSet {
+            BypassSet::from_policy(
+                &["100.64.0.0/10".into(), "192.168.0.0/16".into()],
+                &[9000],
+                &[1935],
+            )
+            .unwrap()
+        }
+
+        fn block(id: &str, ip: &str) -> LaneBlock {
+            LaneBlock {
+                account: AccountId(id.into()),
+                ip: ip.parse().unwrap(),
+                port: 1080,
+                weight: 4,
+                locked: false,
+            }
+        }
+
+        fn backend() -> (PfFleetBackend<FakePf>, FakePf, GuardState) {
+            let pf = FakePf::default();
+            let gs = GuardState::default();
+            let g2 = gs.clone();
+            let b = PfFleetBackend::new(PfEngine::new(pf.clone(), "a"), 3_000, move |_| {
+                *g2.alive.lock() = true;
+                *g2.spawned.lock() += 1;
+                Ok(Box::new(FakeGuard(g2.clone())) as Box<dyn Guard>)
+            })
+            .unwrap();
+            (b, pf, gs)
+        }
+
+        #[test]
+        fn lifecycle_installs_bypass_then_swaps_lane_blocks_and_cleans_up() {
+            let (mut b, pf, gs) = backend();
+            b.install_bypass(&bypass()).unwrap();
+            assert!(b.armed());
+            assert!(!pf.loads.lock()[0].contains("block"));
+            b.kill_lane(&block("a", "203.0.113.5")).unwrap();
+            b.kill_lane(&block("b", "203.0.113.6")).unwrap();
+            let last = pf.loads.lock().last().unwrap().clone();
+            assert!(
+                last.contains("203.0.113.5 port 1080") && last.contains("203.0.113.6 port 1080")
+            );
+            b.release_lane(&AccountId("a".into())).unwrap();
+            let last = pf.loads.lock().last().unwrap().clone();
+            assert!(!last.contains("203.0.113.5") && last.contains("203.0.113.6"));
+            b.heartbeat();
+            assert_eq!(*gs.beats.lock(), 1);
+            b.remove_all().unwrap();
+            assert_eq!(*pf.flushed.lock(), 1);
+            assert!(!b.armed(), "no guard after cleanup");
+        }
+
+        #[test]
+        fn failed_kill_is_rolled_back_so_a_retry_starts_clean() {
+            let (mut b, pf, _g) = backend();
+            b.install_bypass(&bypass()).unwrap();
+            *pf.fail_load.lock() = true;
+            assert!(b.kill_lane(&block("a", "203.0.113.5")).is_err());
+            *pf.fail_load.lock() = false;
+            b.release_lane(&AccountId("a".into())).unwrap();
+            assert!(!pf.loads.lock().last().unwrap().contains("203.0.113.5"));
+        }
+
+        #[test]
+        fn dead_watchdog_is_noticed_and_resync_restarts_it_and_reloads_current_blocks() {
+            let (mut b, pf, gs) = backend();
+            b.install_bypass(&bypass()).unwrap();
+            b.kill_lane(&block("a", "203.0.113.5")).unwrap();
+            *gs.alive.lock() = false; // watchdog flushed the rules and exited
+            assert!(!b.armed());
+            b.resync().unwrap();
+            assert!(b.armed());
+            assert_eq!(*gs.spawned.lock(), 2);
+            assert!(pf
+                .loads
+                .lock()
+                .last()
+                .unwrap()
+                .contains("203.0.113.5 port 1080"));
+        }
+
+        #[test]
+        fn no_watchdog_means_no_rules_left_behind() {
+            let pf = FakePf::default();
+            let mut b = PfFleetBackend::new(PfEngine::new(pf.clone(), "a"), 3_000, |_| {
+                Err("cannot spawn".into())
+            })
+            .unwrap();
+            assert!(b.install_bypass(&bypass()).is_err());
+            assert_eq!(*pf.flushed.lock(), 1, "rules were flushed again");
+        }
+
+        #[test]
+        fn zero_ttl_is_refused() {
+            let e = PfEngine::new(FakePf::default(), "a");
+            assert!(PfFleetBackend::new(e, 0, |_| Err("x".into())).is_err());
+            let _ = PfError::Render(String::new());
         }
     }
 }

@@ -4,6 +4,7 @@
 #![cfg_attr(windows, deny(unsafe_code))]
 //! `ipplane-platform`: OS backend trait. `unsafe` is only permitted under `win/` with `// SAFETY:`.
 
+pub mod pf;
 pub mod win;
 
 use ipplane_domain::snapshot::{RuleDescriptor, Snapshot, SnapshotStore};

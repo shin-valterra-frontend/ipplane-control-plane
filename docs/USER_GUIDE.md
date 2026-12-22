@@ -17,6 +17,26 @@ Mọi thứ nằm trong **một file**: `docs/accounts.yaml` (cạnh `ipplane-gu
 
 Trên GUI: bấm mũi tên cạnh một nhóm (hoặc cạnh khối MUSE) để xem từng tài khoản: `id`, `[US]`/`[UK]`…, `IP:port`, trạng thái, biểu tượng khóa nếu là đảo cố định. Mật khẩu trong `proxy_url` không bao giờ được hiển thị.
 
+### GeoIP: tự kiểm tra quốc gia thật
+
+- **Mặc định, offline:** đặt file `GeoLite2-Country.mmdb` (MaxMind GeoLite2, tải miễn phí theo giấy phép của MaxMind; IppLane không đóng gói sẵn) **cạnh `policy.toml`**. IppLane tra theo IP của `proxy_url` ngay trên máy, không phát sinh traffic ra ngoài, có cache theo IP.
+- **Cờ + cảnh báo:** mỗi tài khoản hiện cờ và mã nước đã khai. Nếu GeoIP khác, hiện `🇨🇦 CA → 🇺🇸 US  [Khai: CA | Thực: US]` (cờ vẽ bằng SVG nên không bị ô vuông trên Windows).
+- **Nút kính lúp "Kiểm tra IP thật" (tuỳ chọn):** gửi một yêu cầu HTTP nhẹ tới `ip-api.com` **qua chính proxy đó** (SOCKS5 hoặc HTTP proxy) để thấy IP đầu ra thật, kể cả proxy xoay. Không bao giờ đi thẳng từ IP máy bạn (scheme không hỗ trợ bị từ chối, không có đường dự phòng đi thẳng). Dịch vụ đó chỉ thấy IP đầu ra của proxy. Kết quả được đánh dấu `qua proxy`.
+- **Thiếu DB:** hiện `Chưa có DB GeoIP`, không ảnh hưởng WFP/Tailscale/IPv6.
+- **Dòng lệnh:** `ipplane validate` và `plan` in `GEO-MISMATCH <id>: [Khai: X | Thực: Y]`; mã thoát `2` = có tài khoản UNPROTECTED, `3` = chỉ lệch quốc gia (cảnh báo), `0` = sạch. Màn hình xem trước (DRY-RUN) trong GUI cũng liệt kê các lệch.
+
+### Đổi proxy / region của một tài khoản
+
+Bấm biểu tượng bút chì ở dòng tài khoản. Có thể nhập `proxy_url` mới (có thể kèm `user:pass@`), đổi region, hoặc chọn từ `docs/proxy-pool.yaml`:
+
+```yaml
+pool:
+  - {name: CA-resi-1, proxy_url: "socks5://user:pass@198.51.100.7:1080", region: Ca}
+  - {name: US-dc-2,   proxy_url: "socks5://203.0.113.55:1080"}
+```
+
+Luôn qua xem trước diff (mật khẩu được che `***`), kiểm tra an toàn (IP cố định hoặc host một địa chỉ, không trùng làn, không dính dải Tailscale/LAN), so khớp GeoIP. Lưu bằng cách sửa đúng dòng của tài khoản đó trong `docs/accounts.yaml` (giữ nguyên chú thích và các dòng khác, UTF-8 không BOM), có bản sao lưu trong `docs/accounts.backups/` (giữ 20 bản gần nhất) và nút **Hoàn tác 1 chạm**. Nếu `ipplane run` đang chạy, chỉ tài khoản đó được nạp lại: khóa làn cũ được gỡ, khóa làn mới được đặt nếu nó đang bị cách ly; các tài khoản khác không bị động. Nếu engine từ chối, file tự được khôi phục. Tài khoản `locked_region` (đảo F4) cần tick xác nhận riêng.
+
 ## 2. Nạp `accounts.yaml` nhiều quốc gia
 
 ```yaml

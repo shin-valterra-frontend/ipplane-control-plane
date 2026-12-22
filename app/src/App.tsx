@@ -1,52 +1,83 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import type { FleetApi } from "./api/types";
 import { createFleetStore, useFleet } from "./store/fleet";
 import { vi } from "./i18n/vi";
 import { TopCapsule } from "./components/TopCapsule";
+import { CompactCard } from "./components/CompactCard";
 import { GlobalFleetHero } from "./components/GlobalFleetHero";
 import { MuseClusterCard } from "./components/MuseClusterCard";
 import { SocialFleetSection } from "./components/SocialFleetSection";
 import { KillSwitchCard } from "./components/KillSwitchCard";
 import { DryRunDiffModal } from "./components/DryRunDiffModal";
+import { EditAccountModal } from "./components/EditAccountModal";
 import { HelpModal } from "./components/HelpModal";
 
-export function App({ api, onClose = () => window.close() }: { api: FleetApi; onClose?: () => void }) {
+export function App({ api, onClose }: { api: FleetApi; onClose?: () => void }) {
   const store = useMemo(() => createFleetStore(api), [api]);
   const s = useFleet(store, (x) => x.snapshot);
-  const mini = useFleet(store, (x) => x.mini);
+  const viewMode = useFleet(store, (x) => x.viewMode);
+  const pinned = useFleet(store, (x) => x.alwaysOnTop);
   const modal = useFleet(store, (x) => x.modal);
+  const editor = useFleet(store, (x) => x.editor);
   const error = useFleet(store, (x) => x.error);
   const lastApplied = useFleet(store, (x) => x.lastApplied);
   const [diag, setDiag] = useState<string | null>(null);
   const [help, setHelp] = useState(false);
   const st = store.getState();
+  const compact = viewMode === "compact_14";
+  const loadPool = useCallback(() => api.getPool(), [api]);
+  const close = () => {
+    void api.closeWindow();
+    onClose?.();
+  };
 
   useEffect(() => {
+    void store.getState().loadWindowState();
     void store.getState().load();
     const t = setInterval(() => void store.getState().load(), 5000);
     return () => clearInterval(t);
   }, [store]);
 
+  const probe = (id: string) => st.probe(id);
+  const toggleFleet = (on: boolean) => void st.request({ kind: "toggleFleet", on });
+
   return (
-    <div className={`window${mini ? " mini" : ""}`} style={{ position: "relative" }}>
-      <TopCapsule snapshot={s} mini={mini} onMini={st.setMini} onClose={onClose} onHelp={() => setHelp(true)} />
-      {!mini && (s ? (
+    <div className={`window${compact ? " compact" : ""}`} style={{ position: "relative" }}>
+      {compact ? (
+        <CompactCard snapshot={s} pinned={pinned} onToggleFleet={toggleFleet}
+          onRestore={() => void st.setViewMode("full")} onPin={(on) => void st.setAlwaysOnTop(on)}
+          onMinimize={() => void st.minimize()} onClose={close} />
+      ) : (
         <>
-          <GlobalFleetHero s={s} onToggle={(on) => void st.request({ kind: "toggleFleet", on })} />
-          <MuseClusterCard s={s.muse} accounts={s.accountList.filter((a) => a.group === "muse")} />
-          <SocialFleetSection s={s.social} accounts={s.accountList}
-            onSync={() => void st.request({ kind: "syncPreset" })}
-            onDryRun={() => void st.request({ kind: "syncPreset" })}
-            onRetry={(network) => void st.request({ kind: "retryQuarantine", network })} />
-          <KillSwitchCard k={s.killSwitch} healthPct={s.systemHealthPct}
-            onCleanup={() => void st.request({ kind: "wfpCleanup" })}
-            onDiags={() => void api.diagnostics().then(setDiag)} />
-          {diag && <div className="mono" style={{ fontSize: 11, color: "var(--text-2)" }}>{diag}</div>}
+          <TopCapsule snapshot={s} onCompact={() => void st.setViewMode("compact_14")}
+            onMinimize={() => void st.minimize()} onClose={close} onHelp={() => setHelp(true)} />
+          {s ? (
+            <>
+              <GlobalFleetHero s={s} onToggle={toggleFleet} />
+              <MuseClusterCard s={s.muse} geoDb={s.geoDb} onProbe={probe} onEdit={st.openEditor}
+                accounts={s.accountList.filter((a) => a.group === "muse")} />
+              <SocialFleetSection s={s.social} accounts={s.accountList} geoDb={s.geoDb}
+                onProbe={probe} onEdit={st.openEditor}
+                onSync={() => void st.request({ kind: "syncPreset" })}
+                onDryRun={() => void st.request({ kind: "syncPreset" })}
+                onRetry={(network) => void st.request({ kind: "retryQuarantine", network })} />
+              <KillSwitchCard k={s.killSwitch} healthPct={s.systemHealthPct}
+                onCleanup={() => void st.request({ kind: "wfpCleanup" })}
+                onDiags={() => void api.diagnostics().then(setDiag)} />
+              {diag && <div className="mono" style={{ fontSize: 11, color: "var(--text-2)" }}>{diag}</div>}
+            </>
+          ) : <div className="label">{vi.loading}</div>}
         </>
-      ) : <div className="label">{vi.loading}</div>)}
+      )}
       {error && <div role="alert" className="mono" style={{ fontSize: 11, color: "var(--danger)" }}>{vi.errorPrefix}: {error}</div>}
-      {help && <HelpModal onClose={() => setHelp(false)} />}
-      {modal && !mini && (
+      {help && !compact && <HelpModal onClose={() => setHelp(false)} />}
+      {editor && !compact && (
+        <EditAccountModal editor={editor} loadPool={loadPool}
+          onPreview={(f) => void st.previewEdit(f)}
+          onBack={() => st.openEditor(editor.account)}
+          onApply={() => void st.applyEdit()} onUndo={() => void st.undoEdit()} onClose={st.closeEditor} />
+      )}
+      {modal && (
         <DryRunDiffModal modal={modal} canRollback={lastApplied !== null}
           onConfirm={() => void st.confirm()} onCancel={st.cancel} onRollback={() => void st.rollbackLast()} />
       )}

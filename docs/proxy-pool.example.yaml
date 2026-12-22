@@ -1,0 +1,5 @@
+# Copy to docs/proxy-pool.yaml to enable "Chọn từ pool" in the account editor.
+# proxy_url may contain user:pass@ ; the GUI only ever shows it with the credentials hidden.
+pool:
+  - {name: CA-resi-1, proxy_url: "socks5://user:pass@198.51.100.7:1080", region: Ca}
+  - {name: US-dc-2, proxy_url: "socks5://203.0.113.55:1080", region: Us}

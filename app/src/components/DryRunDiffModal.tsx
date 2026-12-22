@@ -29,8 +29,8 @@ export function DryRunDiffModal({ modal, canRollback, onConfirm, onCancel, onRol
   const blocked = !result.ok || result.issues.length > 0;
   return (
     <div role="dialog" aria-modal="true" aria-label={vi.modalTitle}
-      style={{ position: "absolute", inset: 0, background: "rgba(10,13,18,.82)", display: "grid", placeItems: "center", zIndex: 10 }}>
-      <div className="card" style={{ width: 520, padding: 16, background: "var(--window-bg)" }}>
+      style={{ position: "absolute", inset: 0, background: "rgba(10,13,18,.82)", display: "grid", placeItems: "center", zIndex: 10, padding: 8 }}>
+      <div className="card" style={{ width: "min(520px, 100%)", maxHeight: "100%", overflowY: "auto", padding: 16, background: "var(--window-bg)" }}>
         <div className="label">{stage === "applied" ? vi.modalApplied : vi.modalTitle}</div>
         <div style={{ fontSize: 14, fontWeight: 600, margin: "4px 0 10px" }}>{actionTitle(action)}</div>
         <pre className="mono" style={{ margin: 0, padding: 10, borderRadius: 8, background: "var(--sub-row-bg)",
@@ -45,6 +45,9 @@ export function DryRunDiffModal({ modal, canRollback, onConfirm, onCancel, onRol
             {result.issues.map((x) => <div key={x} className="mono">{x}</div>)}
           </div>
         )}
+        {(result.warnings ?? []).map((w) => (
+          <div key={w} className="mono" style={{ marginTop: 6, fontSize: 11, color: "var(--warning)" }}>{w}</div>
+        ))}
         <div style={{ marginTop: 10 }}>
           <div className="label">{vi.rails}</div>
           {result.rails.map((r) => <div key={r} style={{ fontSize: 11, color: "var(--text-2)" }}>✓ {r}</div>)}

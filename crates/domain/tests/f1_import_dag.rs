@@ -118,6 +118,9 @@ fn rs_tree_matches_f1() {
         "control-plane/src/coalesce.rs",
         // Step 3: fleet layer.
         "control-plane/src/fleet.rs",
+        "control-plane/src/accounts_edit.rs",
+        "control-plane/src/geo.rs",
+        "control-plane/src/geo_probe.rs",
         // Step 3: the `ipplane` app (command layer + binary).
         "control-plane/src/cli.rs",
         "control-plane/src/bin/ipplane.rs",
@@ -157,10 +160,12 @@ fn rs_tree_matches_f1() {
         "domain/tests/canary_brake.rs",
         "domain/tests/snapshot_zombie.rs",
         "platform/src/lib.rs",
+        "platform/src/pf.rs",
         "platform/src/win/mod.rs",
         "platform/src/win/filters.rs",
         // Wave 2 step 2 (approved by Shin): real WFP backend + guarded smoke test.
         "platform/src/win/wfp.rs",
+        "platform/tests/pf_smoke.rs",
         "platform/tests/wfp_smoke.rs",
         "proxy-adapters/src/lib.rs",
         "proxy-adapters/src/webhook.rs",

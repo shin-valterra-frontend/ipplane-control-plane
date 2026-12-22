@@ -1,28 +1,81 @@
-import { Lock } from "lucide-react";
-import type { AccountDetail } from "../api/types";
+import { useState } from "react";
+import { ArrowRight, Check, Lock, Pencil, ScanSearch } from "lucide-react";
+import type { AccountDetail, GeoDbStatus } from "../api/types";
 import { vi } from "../i18n/vi";
+import { FlagCode } from "./Flag";
 
 const stateColor = (s: string) =>
   s === "Active" ? "var(--healthy)" : s === "Stopped" ? "var(--text-3)" : "var(--warning)";
 
-export function AccountList({ label, accounts }: { label: string; accounts: AccountDetail[] }) {
+interface Props {
+  label: string;
+  accounts: AccountDetail[];
+  geoDb: GeoDbStatus;
+  onProbe(id: string): Promise<void> | void;
+  onEdit(a: AccountDetail): void;
+}
+
+export function AccountList({ label, accounts, geoDb, onProbe, onEdit }: Props) {
+  const [probing, setProbing] = useState<string | null>(null);
+  const probe = async (id: string) => {
+    setProbing(id);
+    try {
+      await onProbe(id);
+    } finally {
+      setProbing(null);
+    }
+  };
   return (
-    <ul aria-label={`${vi.accountsOf} ${label}`}
-      style={{ listStyle: "none", margin: "4px 0 0", padding: 0, maxHeight: 176, overflowY: "auto",
-        display: "flex", flexDirection: "column", gap: 2 }}>
-      {accounts.map((a) => (
-        <li key={a.id} className="mono" style={{ display: "flex", alignItems: "center", gap: 8,
-          fontSize: 11, padding: "3px 12px", borderRadius: 6, background: "var(--card-bg)" }}>
-          <span style={{ flex: "0 0 110px" }}>{a.id}</span>
-          <span style={{ flex: "0 0 34px", color: "var(--cyan)" }}>[{a.region}]</span>
-          <span style={{ flex: 1, color: "var(--text-2)" }}>{a.endpoint}</span>
-          {a.locked && <Lock size={11} color="var(--text-3)" aria-label={vi.locked} />}
-          {a.blocked && <span style={{ color: "var(--warning)" }}>{vi.laneBlocked}</span>}
-          <span style={{ color: stateColor(a.state), flex: "0 0 96px", textAlign: "right" }}>
-            {vi.states[a.state] ?? a.state}
-          </span>
-        </li>
-      ))}
-    </ul>
+    <div>
+      {geoDb !== "loaded" && (
+        <div className="mono" style={{ fontSize: 11, color: "var(--warning)", padding: "4px 12px" }}>
+          {geoDb === "missing" ? vi.geoMissing : vi.geoBroken}
+        </div>
+      )}
+      <ul aria-label={`${vi.accountsOf} ${label}`}
+        style={{ listStyle: "none", margin: "4px 0 0", padding: 0, maxHeight: 220, overflowY: "auto",
+          display: "flex", flexDirection: "column", gap: 2 }}>
+        {accounts.map((a) => (
+          <li key={a.id} data-verdict={a.verdict} className="mono"
+            style={{ display: "flex", flexWrap: "wrap", alignItems: "center", columnGap: 8, rowGap: 2,
+              fontSize: 11, padding: "3px 12px", borderRadius: 6, background: "var(--card-bg)",
+              boxShadow: a.verdict === "mismatch" ? "inset 2px 0 0 var(--warning)" : undefined }}>
+            <span style={{ flex: "0 0 92px" }}>{a.id}</span>
+            <span style={{ flex: "0 0 auto", display: "inline-flex", alignItems: "center", gap: 5 }}>
+              <FlagCode code={a.region} />
+              {a.verdict === "mismatch" && a.detected && (
+                <>
+                  <ArrowRight size={11} color="var(--warning)" aria-hidden />
+                  <FlagCode code={a.detected} />
+                </>
+              )}
+              {a.verdict === "match" && <Check size={12} color="var(--healthy)" aria-label={vi.geoMatch} />}
+              {a.verdict === "unknown" && <span style={{ color: "var(--text-3)" }} title={vi.geoUnknown}>?</span>}
+            </span>
+            <span style={{ flex: 1, minWidth: 90, color: "var(--text-2)" }}>{a.endpoint}</span>
+            {a.locked && <Lock size={11} color="var(--text-3)" aria-label={vi.locked} />}
+            {a.blocked && <span style={{ color: "var(--warning)" }}>{vi.laneBlocked}</span>}
+            <span style={{ color: stateColor(a.state), flex: "0 0 86px", textAlign: "right" }}>
+              {vi.states[a.state] ?? a.state}
+            </span>
+            <button className="icon-btn" style={{ width: 22, height: 22 }} disabled={probing === a.id}
+              aria-label={`${vi.probe} ${a.id}`} title={vi.probe} onClick={() => void probe(a.id)}>
+              <ScanSearch size={12} />
+            </button>
+            <button className="icon-btn" style={{ width: 22, height: 22 }}
+              aria-label={`${vi.edit} ${a.id}`} title={vi.edit} onClick={() => onEdit(a)}>
+              <Pencil size={12} />
+            </button>
+            {(a.verdict === "mismatch" || a.source === "probe") && (
+              <span style={{ flexBasis: "100%", paddingLeft: 100, display: "flex", gap: 8,
+                color: a.verdict === "mismatch" ? "var(--warning)" : "var(--text-3)" }}>
+                {a.verdict === "mismatch" && a.detected && <span>[Khai: {a.region} | Thực: {a.detected}]</span>}
+                {a.source === "probe" && <span style={{ color: "var(--cyan)" }}>{vi.viaProxy}{a.asn ? ` · ${a.asn}` : ""}</span>}
+              </span>
+            )}
+          </li>
+        ))}
+      </ul>
+    </div>
   );
 }

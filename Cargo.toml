@@ -17,6 +17,7 @@ ed25519-dalek      = { version = "2", features = ["rand_core", "serde"] }
 rand_core          = { version = "0.6", features = ["getrandom"] }
 parking_lot        = "0.12"
 regex              = "1"
+maxminddb          = "0.34"
 proptest           = "1"
 tempfile           = "3"
 toml               = "0.8"
