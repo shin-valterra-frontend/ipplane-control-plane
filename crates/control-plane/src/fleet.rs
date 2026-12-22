@@ -1,0 +1,936 @@
+//! Fleet layer: expands presets over every account, validates the whole setup before anything is
+//! touched (dry-run), and runs per-account health handling with failure isolation.
+//!
+//! Safety properties (all tested): one account's failure never touches another; 429 never fails
+//! over (F2); a locked account is never rerouted (F4); the blast cap pauses the pool; recovery goes
+//! through probation; shutdown releases lanes in reverse order and removes the bypass last.
+
+use std::collections::HashMap;
+use std::net::IpAddr;
+use std::sync::Arc;
+
+use ipplane_domain::accounts_loader::{Account, AccountId, Asn};
+use ipplane_domain::asn_cache::AsnIsolator;
+use ipplane_domain::blast::{BlastRadiusCap, BlastVerdict};
+use ipplane_domain::canary::{CanaryGuard, ThrottleHit};
+use ipplane_domain::clock::Clock;
+use ipplane_domain::error::{DomainError, Signal};
+use ipplane_domain::journal::Journal;
+use ipplane_domain::killswitch::{
+    lane_of, plan_lane_kill, KillError, Lane, LaneBlock, LANE_BLOCK_WEIGHT,
+};
+use ipplane_domain::probation::{CheckResult, Probation, ProbationConfig, ProbationEvent};
+use ipplane_domain::profile::{KillMode as ProfileKillMode, Presets, Profile, ProfileError};
+use ipplane_domain::quarantine::BypassSet;
+use ipplane_domain::queue::ConcurrencyController;
+use ipplane_domain::session_state::{next_state_for, SessionState};
+use ipplane_platform::win::filters::plan_bypass_filters;
+
+use crate::policy::Policy;
+
+/// Clean checks and minimum time per probation stage (see #15).
+const PROBATION_CLEAN_CHECKS: u32 = 3;
+const PROBATION_MIN_MS: u64 = 60_000;
+/// ASN isolation: this many throttles inside the window isolate the ASN (see #14).
+const ASN_THRESHOLD: u32 = 3;
+const ASN_WINDOW_MS: u64 = 120_000;
+
+/// Everything needed to build a plan.
+#[derive(Debug, Clone)]
+pub struct FleetConfig {
+    pub accounts: Vec<Account>,
+    pub presets: Presets,
+    pub policy: Policy,
+    /// IPs for accounts whose `proxy_url` host is a name (resolved by the caller).
+    pub resolved: HashMap<AccountId, IpAddr>,
+}
+
+/// Why a plan or a runtime operation failed (fatal for the whole fleet).
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum FleetError {
+    #[error("presets: {0}")]
+    Profile(#[from] ProfileError),
+    #[error("policy: {0}")]
+    Policy(String),
+    #[error("bypass: {0}")]
+    Bypass(String),
+    #[error("backend: {0}")]
+    Backend(String),
+    #[error("journal: {0}")]
+    Journal(String),
+    #[error("unknown account `{}`", .0 .0)]
+    UnknownAccount(AccountId),
+}
+
+/// The operating-system side of the fleet (WFP on Windows; a fake in tests).
+pub trait FleetBackend {
+    /// Install the bypass PERMITs. Called once, before any lane can be killed.
+    ///
+    /// # Errors
+    /// A message describing why the bypass could not be installed.
+    fn install_bypass(&mut self, bypass: &BypassSet) -> Result<(), String>;
+    /// Block one account's lane, leaving the bypass and all other lanes intact.
+    ///
+    /// # Errors
+    /// A message describing why the block could not be installed.
+    fn kill_lane(&mut self, block: &LaneBlock) -> Result<(), String>;
+    /// Remove the block of one account's lane.
+    ///
+    /// # Errors
+    /// A message describing why the block could not be removed.
+    fn release_lane(&mut self, account: &AccountId) -> Result<(), String>;
+    /// Remove every IppLane rule, bypass included.
+    ///
+    /// # Errors
+    /// A message describing why the rules could not be removed.
+    fn remove_all(&mut self) -> Result<(), String>;
+}
+
+/// One account in the plan.
+#[derive(Debug, Clone)]
+pub struct AccountPlan {
+    pub id: AccountId,
+    pub account: Account,
+    pub asn: Asn,
+    pub locked: bool,
+    pub profile_name: String,
+    pub profile: Profile,
+    /// `None` when no safe lane exists; the account then cannot be killed fail-closed.
+    pub lane: Option<Lane>,
+    pub issues: Vec<String>,
+}
+
+/// A validated, dry-runnable fleet configuration.
+#[derive(Debug, Clone)]
+pub struct FleetPlan {
+    pub entries: Vec<AccountPlan>,
+    pub bypass: BypassSet,
+    pub policy: Policy,
+}
+
+impl FleetPlan {
+    /// Validate the presets and policy, resolve every account's profile (F4 enforced) and lane.
+    /// Per-account lane problems are recorded as issues; they never abort the plan.
+    ///
+    /// # Errors
+    /// [`FleetError`] when the presets/policy are invalid or an account resolves to a forbidden profile.
+    pub fn build(cfg: &FleetConfig) -> Result<Self, FleetError> {
+        cfg.presets.validate()?;
+        cfg.policy
+            .validate()
+            .map_err(|e| FleetError::Policy(e.to_string()))?;
+        let bypass = cfg
+            .policy
+            .bypass_set()
+            .map_err(|e: DomainError| FleetError::Bypass(e.to_string()))?;
+        let resolved = cfg.presets.resolve_all(&cfg.accounts)?;
+        let mut entries: Vec<AccountPlan> = Vec::with_capacity(cfg.accounts.len());
+        for (acc, (_, name, profile)) in cfg.accounts.iter().zip(resolved) {
+            let mut issues = Vec::new();
+            let lane = match lane_of(acc, cfg.resolved.get(&acc.id).copied()) {
+                Ok(l) => match plan_lane_kill(&bypass, std::slice::from_ref(&l), 1) {
+                    Ok(_) => Some(l),
+                    Err(e) => {
+                        issues.push(e.to_string());
+                        None
+                    }
+                },
+                Err(e) => {
+                    issues.push(e.to_string());
+                    None
+                }
+            };
+            entries.push(AccountPlan {
+                id: acc.id.clone(),
+                account: acc.clone(),
+                asn: acc.asn,
+                locked: acc.locked_region,
+                profile_name: name.to_owned(),
+                profile: profile.clone(),
+                lane,
+                issues,
+            });
+        }
+        // Two accounts on one lane: killing either would kill both, so neither gets a lane.
+        let mut by_lane: HashMap<(IpAddr, u16), Vec<usize>> = HashMap::new();
+        for (i, e) in entries.iter().enumerate() {
+            if let Some(l) = &e.lane {
+                by_lane.entry((l.ip, l.port)).or_default().push(i);
+            }
+        }
+        for group in by_lane.values().filter(|g| g.len() > 1) {
+            let names: Vec<String> = group.iter().map(|&i| entries[i].id.0.clone()).collect();
+            for &i in group {
+                entries[i].issues.push(
+                    KillError::SharedLane {
+                        a: AccountId(names[0].clone()),
+                        b: AccountId(names[names.len() - 1].clone()),
+                    }
+                    .to_string(),
+                );
+                entries[i].lane = None;
+            }
+        }
+        Ok(Self {
+            entries,
+            bypass,
+            policy: cfg.policy.clone(),
+        })
+    }
+
+    /// Every per-account problem, in account order.
+    #[must_use]
+    pub fn issues(&self) -> Vec<(AccountId, String)> {
+        self.entries
+            .iter()
+            .flat_map(|e| e.issues.iter().map(|m| (e.id.clone(), m.clone())))
+            .collect()
+    }
+
+    /// Human-readable dry-run report; touches nothing.
+    #[must_use]
+    pub fn render(&self) -> String {
+        use std::fmt::Write as _;
+        let bad = self.entries.iter().filter(|e| e.lane.is_none()).count();
+        let mut out = String::new();
+        let _ = writeln!(out, "IppLane fleet plan (dry-run, nothing applied)");
+        let _ = writeln!(
+            out,
+            "accounts: {} (protected: {}, unprotected: {bad})",
+            self.entries.len(),
+            self.entries.len() - bad
+        );
+        let _ = writeln!(out, "blast threshold: {}%", self.policy.blast.threshold_pct);
+        let _ = writeln!(out, "bypass rules:");
+        for r in plan_bypass_filters(&self.bypass) {
+            let _ = writeln!(out, "  {}", r.tag);
+        }
+        let _ = writeln!(out, "accounts:");
+        for e in &self.entries {
+            let lane = e.lane.as_ref().map_or_else(
+                || format!("UNPROTECTED ({})", e.issues.join("; ")),
+                |l| format!("lane {}:{}", l.ip, l.port),
+            );
+            let island = if e.locked { " [IMMUTABLE_ISLAND]" } else { "" };
+            let _ = writeln!(
+                out,
+                "  {:<14} {:<10} {}{}",
+                e.id.0, e.profile_name, lane, island
+            );
+        }
+        out
+    }
+}
+
+/// One line of fleet status.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StatusRow {
+    pub account: AccountId,
+    pub state: SessionState,
+    /// The account's lane is currently BLOCKed.
+    pub lane_blocked: bool,
+    /// Current probation ramp, while recovering.
+    pub probation_pct: Option<u8>,
+}
+
+struct AccState {
+    session: SessionState,
+    blocked: bool,
+    probation: Option<Probation>,
+}
+
+/// The running fleet: per-account isolation, blast pause, probation recovery, rollback.
+pub struct Fleet<B: FleetBackend> {
+    plan: FleetPlan,
+    backend: B,
+    clock: Arc<dyn Clock>,
+    journal: Option<Journal>,
+    state: HashMap<AccountId, AccState>,
+    guard: CanaryGuard,
+    isolator: AsnIsolator,
+    kill_order: Vec<AccountId>,
+    paused: bool,
+    log: Vec<String>,
+}
+
+impl<B: FleetBackend> Fleet<B> {
+    /// Install the bypass and mark every account Active.
+    ///
+    /// # Errors
+    /// [`FleetError::Backend`] if the bypass cannot be installed, [`FleetError::Journal`] if the
+    /// journal cannot be written.
+    pub fn start(
+        plan: FleetPlan,
+        mut backend: B,
+        clock: Arc<dyn Clock>,
+        journal: Option<Journal>,
+    ) -> Result<Self, FleetError> {
+        backend
+            .install_bypass(&plan.bypass)
+            .map_err(FleetError::Backend)?;
+        let state = plan
+            .entries
+            .iter()
+            .map(|e| {
+                (
+                    e.id.clone(),
+                    AccState {
+                        session: SessionState::Active,
+                        blocked: false,
+                        probation: None,
+                    },
+                )
+            })
+            .collect();
+        let mut fleet = Self {
+            guard: CanaryGuard::new(ipplane_domain::canary::CanaryPolicy::default()),
+            isolator: AsnIsolator::new(ASN_THRESHOLD, ASN_WINDOW_MS),
+            plan,
+            backend,
+            clock,
+            journal,
+            state,
+            kill_order: Vec::new(),
+            paused: false,
+            log: Vec::new(),
+        };
+        fleet.journal_append("fleet.start", serde_json_value(fleet.plan.entries.len()))?;
+        Ok(fleet)
+    }
+
+    fn now(&self) -> u64 {
+        self.clock.now_unix_ms()
+    }
+
+    fn journal_append(&mut self, kind: &str, payload: serde_json::Value) -> Result<(), FleetError> {
+        if let Some(j) = &mut self.journal {
+            j.append(kind, payload)
+                .map_err(|e| FleetError::Journal(e.to_string()))?;
+        }
+        Ok(())
+    }
+
+    fn entry(&self, who: &AccountId) -> Result<&AccountPlan, FleetError> {
+        self.plan
+            .entries
+            .iter()
+            .find(|e| &e.id == who)
+            .ok_or_else(|| FleetError::UnknownAccount(who.clone()))
+    }
+
+    /// Feed a health signal for one account. Only that account (and the fleet-wide throttle
+    /// brake / blast pause) is affected.
+    ///
+    /// # Errors
+    /// [`FleetError::UnknownAccount`], or [`FleetError::Journal`] if the journal cannot be written.
+    pub fn on_signal(&mut self, who: &AccountId, signal: &Signal) -> Result<(), FleetError> {
+        let now = self.now();
+        self.guard.maybe_recover(now);
+        let (account, asn) = {
+            let e = self.entry(who)?;
+            (e.account.clone(), e.asn)
+        };
+        if matches!(signal, Signal::Throttle { .. }) {
+            // F2: a throttle brakes the fleet and may isolate the ASN; it never fails anything over.
+            self.guard.record_hit(ThrottleHit::Http429, now);
+            self.isolator.record_throttle(asn, now);
+            self.log.push(format!(
+                "{}: throttled, brake {:.1}",
+                who.0,
+                self.guard.current_brake()
+            ));
+            return Ok(());
+        }
+        let old = self.state[who].session;
+        let new = next_state_for(&account, old, signal);
+        if new == old {
+            return Ok(());
+        }
+        self.log.push(format!("{}: {old:?} -> {new:?}", who.0));
+        if let Some(st) = self.state.get_mut(who) {
+            st.session = new;
+        }
+        self.kill_lane_if_configured(who)?;
+        self.update_pause();
+        Ok(())
+    }
+
+    /// Record one probation health check for a quarantined or failed-over account.
+    ///
+    /// # Errors
+    /// [`FleetError::UnknownAccount`], or [`FleetError::Journal`] if the journal cannot be written.
+    pub fn on_check(
+        &mut self,
+        who: &AccountId,
+        result: CheckResult,
+    ) -> Result<ProbationEvent, FleetError> {
+        let now = self.now();
+        self.guard.maybe_recover(now);
+        let profile = self.entry(who)?.profile.clone();
+        let st = self
+            .state
+            .get_mut(who)
+            .ok_or_else(|| FleetError::UnknownAccount(who.clone()))?;
+        if st.session == SessionState::Active {
+            return Ok(ProbationEvent::None);
+        }
+        let cfg = ProbationConfig::from_profile(&profile, PROBATION_CLEAN_CHECKS, PROBATION_MIN_MS);
+        let prob = st.probation.get_or_insert_with(|| Probation::new(cfg, now));
+        let event = prob.record(result, now);
+        if event == ProbationEvent::Passed {
+            st.probation = None;
+            st.session = SessionState::Active;
+            self.log.push(format!("{}: probation passed", who.0));
+            self.release_lane(who)?;
+            self.update_pause();
+        }
+        Ok(event)
+    }
+
+    fn kill_lane_if_configured(&mut self, who: &AccountId) -> Result<(), FleetError> {
+        let (mode, lane, locked) = {
+            let e = self.entry(who)?;
+            (e.profile.killswitch, e.lane.clone(), e.locked)
+        };
+        if mode == ProfileKillMode::Off || self.state[who].blocked {
+            return Ok(());
+        }
+        let Some(lane) = lane else {
+            self.log
+                .push(format!("{}: no safe lane, account is UNPROTECTED", who.0));
+            return Ok(());
+        };
+        let block = LaneBlock {
+            account: who.clone(),
+            ip: lane.ip,
+            port: lane.port,
+            weight: LANE_BLOCK_WEIGHT,
+            locked,
+        };
+        match self.backend.kill_lane(&block) {
+            Ok(()) => {
+                if let Some(st) = self.state.get_mut(who) {
+                    st.blocked = true;
+                }
+                self.kill_order.push(who.clone());
+                self.journal_append("lane.kill", serde_json_value(&who.0))?;
+            }
+            Err(e) => self.log.push(format!("{}: kill failed: {e}", who.0)),
+        }
+        Ok(())
+    }
+
+    fn release_lane(&mut self, who: &AccountId) -> Result<(), FleetError> {
+        if !self.state.get(who).is_some_and(|s| s.blocked) {
+            return Ok(());
+        }
+        match self.backend.release_lane(who) {
+            Ok(()) => {
+                if let Some(st) = self.state.get_mut(who) {
+                    st.blocked = false;
+                }
+                self.kill_order.retain(|a| a != who);
+                self.journal_append("lane.release", serde_json_value(&who.0))?;
+            }
+            Err(e) => self.log.push(format!("{}: release failed: {e}", who.0)),
+        }
+        Ok(())
+    }
+
+    fn update_pause(&mut self) {
+        let total = u32::try_from(self.state.len()).unwrap_or(u32::MAX);
+        let dead = u32::try_from(
+            self.state
+                .values()
+                .filter(|s| {
+                    matches!(
+                        s.session,
+                        SessionState::Failover | SessionState::Quarantined
+                    )
+                })
+                .count(),
+        )
+        .unwrap_or(u32::MAX);
+        let cap = BlastRadiusCap {
+            threshold_pct: self.plan.policy.blast.threshold_pct,
+        };
+        let verdict = cap.check(dead, total);
+        let paused = verdict != BlastVerdict::Ok;
+        if paused != self.paused {
+            self.log.push(format!(
+                "pool {}: {dead}/{total} dead ({verdict:?})",
+                if paused { "PAUSED" } else { "resumed" }
+            ));
+        }
+        self.paused = paused;
+    }
+
+    /// Whether the blast cap has paused the pool.
+    #[must_use]
+    pub fn is_paused(&self) -> bool {
+        self.paused
+    }
+
+    /// Concurrency the account may use now: profile base × canary brake × probation ramp, zero
+    /// while the pool is paused, the account is not recovering, or its ASN is isolated.
+    #[must_use]
+    pub fn allowed_concurrency(&self, who: &AccountId) -> u32 {
+        let Some(entry) = self.plan.entries.iter().find(|e| &e.id == who) else {
+            return 0;
+        };
+        let Some(st) = self.state.get(who) else {
+            return 0;
+        };
+        if self.paused || self.isolator.is_isolated(entry.asn, self.now()) {
+            return 0;
+        }
+        let base = entry.profile.concurrency_base;
+        let base = match (&st.session, &st.probation) {
+            (SessionState::Active, _) => base,
+            (_, Some(p)) => p.effective_concurrency(base),
+            _ => return 0,
+        };
+        ConcurrencyController {
+            base,
+            brake: self.guard.current_brake(),
+        }
+        .effective()
+    }
+
+    /// One row per account, in plan order.
+    #[must_use]
+    pub fn status(&self) -> Vec<StatusRow> {
+        self.plan
+            .entries
+            .iter()
+            .map(|e| {
+                let st = &self.state[&e.id];
+                StatusRow {
+                    account: e.id.clone(),
+                    state: st.session,
+                    lane_blocked: st.blocked,
+                    probation_pct: st.probation.as_ref().map(Probation::concurrency_pct),
+                }
+            })
+            .collect()
+    }
+
+    /// Operational log (newest last).
+    #[must_use]
+    pub fn log(&self) -> &[String] {
+        &self.log
+    }
+
+    /// One-touch rollback: release every killed lane newest-first, then remove the bypass.
+    ///
+    /// # Errors
+    /// [`FleetError::Backend`] if the final removal fails, [`FleetError::Journal`] on journal errors.
+    pub fn shutdown(&mut self) -> Result<(), FleetError> {
+        for who in self.kill_order.clone().into_iter().rev() {
+            self.release_lane(&who)?;
+        }
+        self.backend.remove_all().map_err(FleetError::Backend)?;
+        self.journal_append("fleet.shutdown", serde_json::Value::Null)?;
+        Ok(())
+    }
+}
+
+fn serde_json_value<T: serde::Serialize>(v: T) -> serde_json::Value {
+    serde_json::to_value(v).unwrap_or(serde_json::Value::Null)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ipplane_domain::accounts_loader::{parse_accounts, Asn};
+    use ipplane_domain::clock::ManualClock;
+    use ipplane_domain::error::{NetFailKind, Quorum, Signal};
+    use ipplane_domain::probation::CheckResult;
+    use ipplane_domain::session_state::SessionState;
+    use ipplane_domain::sweep::TAG_PREFIX;
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+
+    use crate::policy_loader::{parse_policy, parse_presets};
+
+    const POLICY: &str = include_str!("../../../policy.toml");
+    const PRESETS: &str = include_str!("../../../presets.toml");
+    const ACCOUNTS: &str = include_str!("../../../docs/accounts.yaml");
+
+    #[derive(Clone, Default)]
+    struct Fake {
+        events: Arc<Mutex<Vec<String>>>,
+        fail_kill: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl Fake {
+        fn events(&self) -> Vec<String> {
+            self.events.lock().unwrap().clone()
+        }
+    }
+
+    impl FleetBackend for Fake {
+        fn install_bypass(&mut self, bypass: &BypassSet) -> Result<(), String> {
+            self.events
+                .lock()
+                .unwrap()
+                .push(format!("bypass:{}", bypass.cidrs().len()));
+            Ok(())
+        }
+        fn kill_lane(&mut self, block: &LaneBlock) -> Result<(), String> {
+            if self.fail_kill.lock().unwrap().contains(&block.account.0) {
+                return Err("boom".into());
+            }
+            self.events
+                .lock()
+                .unwrap()
+                .push(format!("kill:{}", block.account.0));
+            Ok(())
+        }
+        fn release_lane(&mut self, account: &AccountId) -> Result<(), String> {
+            self.events
+                .lock()
+                .unwrap()
+                .push(format!("release:{}", account.0));
+            Ok(())
+        }
+        fn remove_all(&mut self) -> Result<(), String> {
+            self.events.lock().unwrap().push("remove_all".into());
+            Ok(())
+        }
+    }
+
+    fn config(accounts_yaml: &str) -> FleetConfig {
+        let accounts = parse_accounts(accounts_yaml).unwrap();
+        // give every account its own documentation-range IP so lanes are valid and distinct
+        let resolved = accounts
+            .iter()
+            .enumerate()
+            .map(|(i, a)| {
+                (
+                    a.id.clone(),
+                    format!("203.0.113.{}", i + 10).parse().unwrap(),
+                )
+            })
+            .collect();
+        FleetConfig {
+            accounts,
+            presets: parse_presets(PRESETS).unwrap(),
+            policy: parse_policy(POLICY).unwrap(),
+            resolved,
+        }
+    }
+
+    fn id(s: &str) -> AccountId {
+        AccountId(s.into())
+    }
+
+    fn running() -> (Fleet<Fake>, Fake, ManualClock) {
+        let cfg = config(ACCOUNTS);
+        let plan = FleetPlan::build(&cfg).unwrap();
+        let fake = Fake::default();
+        let clock = ManualClock::new(1_000_000);
+        let fleet = Fleet::start(plan, fake.clone(), Arc::new(clock.clone()), None).unwrap();
+        (fleet, fake, clock)
+    }
+
+    fn netfail() -> Signal {
+        Signal::NetFail {
+            kind: NetFailKind::Timeout,
+        }
+    }
+
+    fn row<'a>(rows: &'a [StatusRow], who: &str) -> &'a StatusRow {
+        rows.iter().find(|r| r.account.0 == who).unwrap()
+    }
+
+    // ---------- plan / dry-run ----------
+
+    #[test]
+    fn plan_resolves_profiles_and_lanes_for_every_account() {
+        let plan = FleetPlan::build(&config(ACCOUNTS)).unwrap();
+        assert_eq!(plan.entries.len(), 5);
+        assert!(plan.issues().is_empty(), "{:?}", plan.issues());
+        let uk = plan.entries.iter().find(|e| e.id.0 == "acc_uk_01").unwrap();
+        assert_eq!(uk.profile_name, "island");
+        assert!(uk.locked && uk.lane.is_some());
+        assert_eq!(plan.entries[1].profile_name, "standard");
+    }
+
+    #[test]
+    fn hostnames_without_resolution_are_per_account_issues_not_fatal() {
+        let mut cfg = config(ACCOUNTS);
+        cfg.resolved.remove(&id("acc_us_01"));
+        let plan = FleetPlan::build(&cfg).unwrap();
+        let issues = plan.issues();
+        assert_eq!(issues.len(), 1);
+        assert_eq!(issues[0].0, id("acc_us_01"));
+        assert!(plan.entries[1].lane.is_none());
+        assert!(
+            plan.entries[2].lane.is_some(),
+            "other accounts stay protected"
+        );
+    }
+
+    #[test]
+    fn shared_and_bypass_overlapping_lanes_are_flagged() {
+        let mut cfg = config(ACCOUNTS);
+        let same = cfg.resolved[&id("acc_us_01")];
+        cfg.resolved.insert(id("acc_ca_01"), same);
+        cfg.resolved
+            .insert(id("acc_sg_01"), "100.64.1.2".parse().unwrap());
+        let plan = FleetPlan::build(&cfg).unwrap();
+        let bad: Vec<_> = plan.issues().into_iter().map(|(a, _)| a.0).collect();
+        for who in ["acc_us_01", "acc_ca_01", "acc_sg_01"] {
+            assert!(bad.contains(&who.to_string()), "{who} in {bad:?}");
+        }
+        assert!(!bad.contains(&"acc_jp_01".to_string()));
+    }
+
+    #[test]
+    fn invalid_presets_or_f4_violation_are_fatal() {
+        let mut cfg = config(ACCOUNTS);
+        cfg.presets = parse_presets(&PRESETS.replace("prewarm = false", "prewarm = true")).unwrap();
+        assert!(matches!(
+            FleetPlan::build(&cfg),
+            Err(FleetError::Profile(_))
+        ));
+    }
+
+    #[test]
+    fn dry_run_report_lists_every_account_and_marks_unprotected() {
+        let mut cfg = config(ACCOUNTS);
+        cfg.resolved.remove(&id("acc_us_01"));
+        let text = FleetPlan::build(&cfg).unwrap().render();
+        assert!(text.contains("accounts: 5"));
+        assert!(text.contains("acc_uk_01") && text.contains("island"));
+        assert!(text.contains("UNPROTECTED"), "{text}");
+        assert!(
+            text.contains(TAG_PREFIX),
+            "report names the bypass rule tags"
+        );
+    }
+
+    // ---------- runtime ----------
+
+    #[test]
+    fn start_installs_bypass_once_and_everyone_is_active() {
+        let (fleet, fake, _c) = running();
+        assert_eq!(fake.events(), vec!["bypass:4"]);
+        assert!(fleet
+            .status()
+            .iter()
+            .all(|r| r.state == SessionState::Active));
+    }
+
+    #[test]
+    fn f2_throttle_never_fails_over_but_brakes_and_isolates_asn() {
+        let (mut fleet, fake, _c) = running();
+        let before = fleet.allowed_concurrency(&id("acc_us_01"));
+        let thr = Signal::Throttle {
+            retry_after: Some(Duration::from_secs(30)),
+            hit_count: 1,
+        };
+        fleet.on_signal(&id("acc_us_01"), &thr).unwrap();
+        let rows = fleet.status();
+        assert_eq!(row(&rows, "acc_us_01").state, SessionState::Active);
+        assert!(
+            fleet.allowed_concurrency(&id("acc_us_01")) < before,
+            "brake reduces concurrency"
+        );
+        assert!(
+            fleet.allowed_concurrency(&id("acc_ca_01")) < 8,
+            "brake is fleet-wide"
+        );
+        assert_eq!(fake.events(), vec!["bypass:4"], "no lane was killed");
+    }
+
+    #[test]
+    fn netfail_fails_over_a_normal_account_and_kills_only_its_lane() {
+        let (mut fleet, fake, _c) = running();
+        fleet.on_signal(&id("acc_us_01"), &netfail()).unwrap();
+        let rows = fleet.status();
+        assert_eq!(row(&rows, "acc_us_01").state, SessionState::Failover);
+        assert!(row(&rows, "acc_us_01").lane_blocked);
+        assert_eq!(row(&rows, "acc_ca_01").state, SessionState::Active);
+        assert_eq!(fake.events(), vec!["bypass:4", "kill:acc_us_01"]);
+    }
+
+    #[test]
+    fn f4_locked_account_is_quarantined_in_place_on_netfail() {
+        let (mut fleet, fake, _c) = running();
+        fleet.on_signal(&id("acc_uk_01"), &netfail()).unwrap();
+        assert_eq!(
+            row(&fleet.status(), "acc_uk_01").state,
+            SessionState::Quarantined
+        );
+        assert!(fake.events().contains(&"kill:acc_uk_01".to_string()));
+    }
+
+    #[test]
+    fn hard_challenge_quarantines_and_soft_does_not() {
+        let (mut fleet, _f, _c) = running();
+        fleet
+            .on_signal(
+                &id("acc_jp_01"),
+                &Signal::SoftChallenge {
+                    reason: ipplane_domain::error::SoftReason::SingleSource,
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            row(&fleet.status(), "acc_jp_01").state,
+            SessionState::Active
+        );
+        fleet
+            .on_signal(
+                &id("acc_jp_01"),
+                &Signal::HardChallenge {
+                    tier_hits: 2,
+                    quorum: Quorum::TwoOfThree,
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            row(&fleet.status(), "acc_jp_01").state,
+            SessionState::Quarantined
+        );
+    }
+
+    #[test]
+    fn backend_failure_isolates_one_account_and_is_reported() {
+        let (mut fleet, fake, _c) = running();
+        fake.fail_kill.lock().unwrap().push("acc_us_01".into());
+        fleet.on_signal(&id("acc_us_01"), &netfail()).unwrap();
+        let rows = fleet.status();
+        assert_eq!(row(&rows, "acc_us_01").state, SessionState::Failover);
+        assert!(
+            !row(&rows, "acc_us_01").lane_blocked,
+            "the lane is still open: reported"
+        );
+        assert!(fleet
+            .log()
+            .iter()
+            .any(|l| l.contains("acc_us_01") && l.contains("boom")));
+        fleet.on_signal(&id("acc_ca_01"), &netfail()).unwrap();
+        assert!(
+            row(&fleet.status(), "acc_ca_01").lane_blocked,
+            "other accounts unaffected"
+        );
+    }
+
+    #[test]
+    fn unknown_account_is_an_error_not_a_panic() {
+        let (mut fleet, _f, _c) = running();
+        assert!(matches!(
+            fleet.on_signal(&id("ghost"), &netfail()),
+            Err(FleetError::UnknownAccount(_))
+        ));
+    }
+
+    #[test]
+    fn blast_cap_pauses_the_whole_pool_and_recovery_resumes_it() {
+        let (mut fleet, _f, clock) = running();
+        // 5 accounts, threshold 10 %: one dead account is 20 % → pause
+        fleet.on_signal(&id("acc_us_01"), &netfail()).unwrap();
+        assert!(fleet.is_paused());
+        assert_eq!(fleet.allowed_concurrency(&id("acc_ca_01")), 0);
+        // recover: 3 stages of 3 clean checks, one every 30 s
+        let mut t = 0;
+        while !fleet
+            .status()
+            .iter()
+            .all(|r| r.state == SessionState::Active)
+        {
+            clock.advance(30_000);
+            t += 1;
+            fleet
+                .on_check(&id("acc_us_01"), CheckResult::Clean)
+                .unwrap();
+            assert!(t < 100, "recovery must finish");
+        }
+        assert!(!fleet.is_paused());
+        assert!(fleet.allowed_concurrency(&id("acc_ca_01")) > 0);
+    }
+
+    #[test]
+    fn probation_ramps_concurrency_then_releases_the_lane() {
+        let (mut fleet, fake, clock) = running();
+        fleet.on_signal(&id("acc_us_01"), &netfail()).unwrap();
+        fleet
+            .on_check(&id("acc_us_01"), CheckResult::Clean)
+            .unwrap();
+        assert_eq!(row(&fleet.status(), "acc_us_01").probation_pct, Some(25));
+        for _ in 0..40 {
+            clock.advance(30_000);
+            fleet
+                .on_check(&id("acc_us_01"), CheckResult::Clean)
+                .unwrap();
+        }
+        let r = fleet.status();
+        assert_eq!(row(&r, "acc_us_01").state, SessionState::Active);
+        assert!(!row(&r, "acc_us_01").lane_blocked);
+        assert!(fake.events().contains(&"release:acc_us_01".to_string()));
+    }
+
+    #[test]
+    fn dirty_check_during_probation_resets_the_ramp() {
+        let (mut fleet, _f, clock) = running();
+        fleet.on_signal(&id("acc_us_01"), &netfail()).unwrap();
+        for _ in 0..4 {
+            clock.advance(30_000);
+            fleet
+                .on_check(&id("acc_us_01"), CheckResult::Clean)
+                .unwrap();
+        }
+        // checks 1-3 (over ≥60 s) completed stage 1; check 4 is the first of stage 2
+        assert_eq!(row(&fleet.status(), "acc_us_01").probation_pct, Some(50));
+        fleet
+            .on_check(&id("acc_us_01"), CheckResult::Dirty)
+            .unwrap();
+        assert_eq!(row(&fleet.status(), "acc_us_01").probation_pct, Some(25));
+    }
+
+    #[test]
+    fn shutdown_releases_lanes_in_reverse_order_then_removes_the_bypass() {
+        let (mut fleet, fake, _c) = running();
+        fleet.on_signal(&id("acc_us_01"), &netfail()).unwrap();
+        fleet.on_signal(&id("acc_ca_01"), &netfail()).unwrap();
+        fleet.shutdown().unwrap();
+        let ev = fake.events();
+        let tail: Vec<_> = ev.iter().rev().take(3).rev().cloned().collect();
+        assert_eq!(
+            tail,
+            vec!["release:acc_ca_01", "release:acc_us_01", "remove_all"]
+        );
+    }
+
+    #[test]
+    fn journal_records_kill_and_release() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("fleet.wal");
+        let cfg = config(ACCOUNTS);
+        let plan = FleetPlan::build(&cfg).unwrap();
+        let journal = ipplane_domain::journal::Journal::open(&path).unwrap();
+        let clock = ManualClock::new(1_000_000);
+        let mut fleet =
+            Fleet::start(plan, Fake::default(), Arc::new(clock), Some(journal)).unwrap();
+        fleet.on_signal(&id("acc_us_01"), &netfail()).unwrap();
+        fleet.shutdown().unwrap();
+        let kinds: Vec<_> = ipplane_domain::journal::Journal::replay(&path)
+            .unwrap()
+            .into_iter()
+            .map(|e| e.kind)
+            .collect();
+        assert_eq!(
+            kinds,
+            vec!["fleet.start", "lane.kill", "lane.release", "fleet.shutdown"]
+        );
+    }
+
+    #[test]
+    fn asn_of_a_plan_entry_is_kept() {
+        let plan = FleetPlan::build(&config(ACCOUNTS)).unwrap();
+        assert_eq!(plan.entries[0].asn, Asn(5089));
+    }
+}

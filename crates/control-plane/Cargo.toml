@@ -9,12 +9,14 @@ ipplane-domain.workspace = true
 ed25519-dalek.workspace  = true
 rand_core.workspace      = true
 serde.workspace          = true
+serde_json.workspace     = true
 thiserror.workspace      = true
 parking_lot.workspace    = true
 ipplane-platform.workspace = true
 toml.workspace           = true
 
 [dev-dependencies]
+tempfile.workspace = true
 proptest.workspace = true
 
 [lints]

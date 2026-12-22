@@ -4,6 +4,7 @@
 
 pub mod capability;
 pub mod coalesce;
+pub mod fleet;
 pub mod intent;
 pub mod policy;
 pub mod policy_loader;
