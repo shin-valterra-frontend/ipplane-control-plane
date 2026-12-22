@@ -30,9 +30,9 @@ export function CompactCard({ snapshot: s, pinned, onToggleFleet, onRestore, onP
         <button className="icon-btn" aria-label={vi.minimizeTaskbar} onClick={onMinimize}><Minus size={13} /></button>
         <button className="icon-btn" aria-label={vi.close} onClick={onClose}><X size={13} /></button>
       </div>
-      <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
-        <span className="pill mono" style={{ padding: "0 10px" }}>{dot(s?.badges.wfpActive, "var(--healthy)")}{s?.badges.backend ?? "WFP"} ACTIVE</span>
-        <span className="pill mono" style={{ padding: "0 10px" }}>{dot(s?.badges.tailscaleV6, "var(--tailscale)")}TAILSCALE v6</span>
+      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 6 }}>
+        <span className="pill mono" style={{ padding: "0 8px", justifyContent: "center" }}>{dot(s?.badges.wfpActive, "var(--healthy)")}{s?.badges.backend ?? "WFP"} ACTIVE</span>
+        <span className="pill mono" style={{ padding: "0 8px", justifyContent: "center" }}>{dot(s?.badges.tailscaleV6, "var(--tailscale)")}TAILSCALE v6</span>
       </div>
       <div style={{ display: "flex", gap: 24, alignItems: "flex-end", padding: "0 4px" }}>
         <div>

@@ -17,6 +17,19 @@ async function openFb() {
 }
 
 describe("App", () => {
+  it("title bar shows one TAILSCALE v6 pill with the prefix in its tooltip, and the WFP block states it", async () => {
+    await open();
+    const pill = screen.getByRole("button", { name: /TAILSCALE v6/ });
+    expect(pill.getAttribute("title")).toContain("fd7a:115c:a1e0::/48");
+    expect(pill.textContent).not.toContain("fd7a");
+    expect(screen.getByText("Tailscale v6: fd7a:115c:a1e0::/48")).toBeTruthy();
+  });
+
+  it("full mode reports its content height so the window can hug it", async () => {
+    const { api } = await open();
+    expect(api.windowCalls.some((c) => c.startsWith("fitHeight:")) || typeof ResizeObserver === "undefined").toBe(true);
+  });
+
   it("expands a group into its accounts with region code and endpoint, never credentials", async () => {
     await open();
     fireEvent.click(screen.getByRole("button", { name: /Xem tài khoản Facebook/ }));

@@ -90,6 +90,18 @@ pub fn save(file: &Path, s: &WindowSettings) -> Result<(), String> {
     std::fs::rename(&tmp, file).map_err(|e| e.to_string())
 }
 
+/// Full-window height for a content height: never smaller than the CSS min-height (so dialogs
+/// fit) and never taller than the design height.
+#[must_use]
+pub fn fit_height(content: f64) -> u32 {
+    let h = if content.is_finite() {
+        content.ceil()
+    } else {
+        920.0
+    };
+    h.clamp(600.0, f64::from(FULL.1)) as u32
+}
+
 /// A monitor rectangle in physical pixels: x, y, width, height.
 pub type Rect = (i32, i32, u32, u32);
 
@@ -136,6 +148,14 @@ mod tests {
         let ratio = compact / full;
         assert!((0.135..=0.145).contains(&ratio), "{ratio}");
         assert_eq!(FULL.0 * FULL.1, 625_600);
+    }
+
+    #[test]
+    fn fit_height_hugs_content_within_600_and_920() {
+        assert_eq!(fit_height(300.0), 600);
+        assert_eq!(fit_height(742.2), 743);
+        assert_eq!(fit_height(5000.0), 920);
+        assert_eq!(fit_height(f64::NAN), 920);
     }
 
     #[test]

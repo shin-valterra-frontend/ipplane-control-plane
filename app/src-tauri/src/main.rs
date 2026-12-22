@@ -797,6 +797,25 @@ fn set_tray_on_minimize(
     ensure_tray(&app, on).map_err(|e| e.to_string())
 }
 
+/// Full mode only: resize the window to hug its content (compact mode keeps its fixed size).
+#[tauri::command]
+fn fit_height(
+    window: WebviewWindow,
+    st: tauri::State<AppState>,
+    height: f64,
+) -> Result<(), String> {
+    if st.win.lock().map_err(|e| e.to_string())?.view_mode != ViewMode::Full {
+        return Ok(());
+    }
+    let h = window_state::fit_height(height);
+    window
+        .set_size(LogicalSize::new(
+            f64::from(window_state::FULL.0),
+            f64::from(h),
+        ))
+        .map_err(|e| e.to_string())
+}
+
 /// Choose the accounts file (empty = back to `docs/accounts.yaml`). It must exist and parse.
 #[tauri::command]
 fn set_accounts_file(
@@ -912,6 +931,7 @@ fn main() {
             close_window,
             set_tray_on_minimize,
             set_accounts_file,
+            fit_height,
         ])
         .run(tauri::generate_context!())
         .expect("error while running IppLane app");

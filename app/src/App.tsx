@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { FleetApi } from "./api/types";
 import { createFleetStore, useFleet } from "./store/fleet";
 import { vi } from "./i18n/vi";
@@ -40,11 +40,30 @@ export function App({ api, onClose }: { api: FleetApi; onClose?: () => void }) {
     return () => clearInterval(t);
   }, [store]);
 
+  // Full mode hugs its content: the OS window height follows the content (clamped by the backend).
+  const winRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const el = winRef.current;
+    if (compact || !el || typeof ResizeObserver === "undefined") return;
+    let last = 0;
+    const report = () => {
+      const h = Math.ceil(el.getBoundingClientRect().height);
+      if (h > 0 && h !== last) {
+        last = h;
+        void api.fitHeight(h);
+      }
+    };
+    const ro = new ResizeObserver(report);
+    ro.observe(el);
+    report();
+    return () => ro.disconnect();
+  }, [api, compact]);
+
   const probe = (id: string) => st.probe(id);
   const toggleFleet = (on: boolean) => void st.request({ kind: "toggleFleet", on });
 
   return (
-    <div className={`window${compact ? " compact" : ""}`} style={{ position: "relative" }}>
+    <div ref={winRef} className={`window${compact ? " compact" : ""}`} style={{ position: "relative" }}>
       {compact ? (
         <CompactCard snapshot={s} pinned={pinned} onToggleFleet={toggleFleet}
           onRestore={() => void st.setViewMode("full")} onPin={(on) => void st.setAlwaysOnTop(on)}
@@ -63,7 +82,7 @@ export function App({ api, onClose }: { api: FleetApi; onClose?: () => void }) {
                 onSync={() => void st.request({ kind: "syncPreset" })}
                 onDryRun={() => void st.request({ kind: "syncPreset" })}
                 onRetry={(network) => void st.request({ kind: "retryQuarantine", network })} />
-              <KillSwitchCard k={s.killSwitch} healthPct={s.systemHealthPct}
+              <KillSwitchCard k={s.killSwitch} healthPct={s.systemHealthPct} tailscalePrefix={s.badges.tailscalePrefix}
                 onCleanup={() => void st.request({ kind: "wfpCleanup" })}
                 onDiags={() => void api.diagnostics().then(setDiag)} />
               {diag && <div className="mono" style={{ fontSize: 11, color: "var(--text-2)" }}>{diag}</div>}

@@ -31,13 +31,14 @@ export function TopCapsule({ snapshot, onCompact, onMinimize, onClose, onHelp }:
           <span className="dot" style={{ background: b?.wfpActive ? "var(--healthy)" : "var(--danger)" }} />
           {b?.backend ?? "WFP"} ACTIVE
         </span>
-        <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-end" }}>
-          <span className="pill mono">
-            <span className="dot" style={{ background: "var(--tailscale)" }} />
-            TAILSCALE v6
-          </span>
-          <span className="mono" style={{ fontSize: 9, color: "var(--text-3)", whiteSpace: "nowrap" }}>{b?.tailscalePrefix}</span>
-        </div>
+        {/* the prefix lives in the tooltip (click copies it), not under the pill */}
+        <button className="pill mono" aria-label={`TAILSCALE v6 ${b?.tailscalePrefix ?? ""}`}
+          title={`${b?.tailscalePrefix ?? ""} (bấm để sao chép)`}
+          onClick={() => void navigator.clipboard?.writeText(b?.tailscalePrefix ?? "")}
+          style={{ cursor: "copy" }}>
+          <span className="dot" style={{ background: "var(--tailscale)" }} />
+          TAILSCALE v6
+        </button>
       </div>
       <div style={{ display: "flex", alignItems: "center", gap: 0, flex: "0 0 auto" }}>
         <button className="icon-btn" style={{ width: 24 }} aria-label={vi.help} onClick={onHelp}><HelpCircle size={14} /></button>

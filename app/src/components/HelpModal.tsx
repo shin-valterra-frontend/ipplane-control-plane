@@ -14,7 +14,7 @@ export function HelpModal({ trayOnMinimize, onToggleTray, accountsFile, onSetAcc
   return (
     <div role="dialog" aria-modal="true" aria-label={vi.helpTitle}
       style={{ position: "absolute", inset: 0, background: "rgba(10,13,18,.82)", display: "grid", placeItems: "center", zIndex: 20 }}>
-      <div className="card" style={{ width: 560, maxHeight: 820, overflowY: "auto", padding: 16, background: "var(--window-bg)" }}>
+      <div className="card" style={{ width: 560, maxHeight: "calc(100% - 32px)", overflowY: "auto", padding: 16, background: "var(--window-bg)" }}>
         <div className="label">{vi.settings}</div>
         <div style={{ display: "flex", alignItems: "center", gap: 12, margin: "8px 0 4px" }}>
           <div style={{ flex: 1 }}>

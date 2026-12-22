@@ -5,11 +5,12 @@ import { vi } from "../i18n/vi";
 interface Props {
   k: FleetSnapshot["killSwitch"];
   healthPct: number;
+  tailscalePrefix?: string;
   onCleanup(): void;
   onDiags(): void;
 }
 
-export function KillSwitchCard({ k, healthPct, onCleanup, onDiags }: Props) {
+export function KillSwitchCard({ k, healthPct, tailscalePrefix, onCleanup, onDiags }: Props) {
   return (
     <section>
       <div className="label" style={{ marginBottom: 6 }}>{vi.wfpLabel}</div>
@@ -25,6 +26,9 @@ export function KillSwitchCard({ k, healthPct, onCleanup, onDiags }: Props) {
           <div className="mono" style={{ fontSize: 11, color: "var(--text-2)" }}>
             {vi.mediaTunnel}: UDP {k.mediaUdp} | TCP {k.mediaTcp} · {vi.ipv6Bypass}: {k.ipv6Bypass ? vi.active : "—"}
           </div>
+          {tailscalePrefix && (
+            <div className="mono" style={{ fontSize: 11, color: "var(--text-2)" }}>Tailscale v6: {tailscalePrefix}</div>
+          )}
         </div>
         <div style={{ height: 28, borderTop: "1px solid var(--border-sub)", background: "var(--sub-row-bg)",
           display: "flex", alignItems: "center", justifyContent: "space-between", padding: "0 14px" }}>

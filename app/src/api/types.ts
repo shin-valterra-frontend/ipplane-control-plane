@@ -174,6 +174,8 @@ export interface FleetApi {
   setTrayOnMinimize(on: boolean): Promise<void>;
   /** Pick the accounts file to load ("" = the default docs/accounts.yaml). */
   setAccountsFile(path: string): Promise<void>;
+  /** Full mode: resize the window to hug its content (backend clamps the height). */
+  fitHeight(height: number): Promise<void>;
   minimizeWindow(): Promise<void>;
   closeWindow(): Promise<void>;
   /** Ask the endpoint which country the proxy really exits from, through that proxy only. */
