@@ -16,6 +16,20 @@ pub enum Region {
 }
 
 impl Region {
+    /// Parse an operator code (`US`, `uk`, `GB`…); `GB` is the UK.
+    #[must_use]
+    pub fn from_code(code: &str) -> Option<Region> {
+        match code.trim().to_ascii_uppercase().as_str() {
+            "UK" | "GB" => Some(Region::Uk),
+            "US" => Some(Region::Us),
+            "CA" => Some(Region::Ca),
+            "SG" => Some(Region::Sg),
+            "JP" => Some(Region::Jp),
+            "KR" => Some(Region::Kr),
+            _ => None,
+        }
+    }
+
     /// Two-letter code shown to operators.
     #[must_use]
     pub fn code(&self) -> &'static str {
@@ -87,6 +101,22 @@ mod tests {
     fn powershell_style_bom_and_crlf_file_parses() {
         let y = "\u{feff}accounts:\r\n  - {id: a, region: Us, locked_region: false, asn: 1, proxy_url: \"socks5://203.0.113.1:1\", group: ig}\r\n  - {id: b, region: Uk, locked_region: true, asn: 5089, proxy_url: \"socks5://203.0.113.2:1\"}\r\n";
         assert_eq!(parse_accounts(y).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn region_codes_roundtrip() {
+        for r in [
+            Region::Uk,
+            Region::Us,
+            Region::Ca,
+            Region::Sg,
+            Region::Jp,
+            Region::Kr,
+        ] {
+            assert_eq!(Region::from_code(r.code()), Some(r));
+        }
+        assert_eq!(Region::from_code("gb"), Some(Region::Uk));
+        assert_eq!(Region::from_code("DE"), None);
     }
 
     #[test]

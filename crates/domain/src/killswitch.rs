@@ -64,9 +64,8 @@ pub enum KillError {
 /// [`KillError::BadUrl`] for a malformed URL or port, [`KillError::Unresolved`] for a hostname
 /// with no resolved address.
 pub fn lane_of(acc: &Account, resolved: Option<IpAddr>) -> Result<Lane, KillError> {
-    let bad = || KillError::BadUrl(acc.proxy_url.clone());
-    let (_, rest) = acc.proxy_url.split_once("://").ok_or_else(bad)?;
-    let hostport = rest.split(['/', '?']).next().unwrap_or(rest);
+    let bad = || KillError::BadUrl(redact_proxy_url(&acc.proxy_url));
+    let hostport = proxy_authority(&acc.proxy_url).ok_or_else(bad)?;
     let (ip, port) = if let Ok(sock) = hostport.parse::<SocketAddr>() {
         (Some(sock.ip()), sock.port())
     } else {
@@ -92,6 +91,29 @@ pub fn lane_of(acc: &Account, resolved: Option<IpAddr>) -> Result<Lane, KillErro
         port,
         locked: acc.locked_region,
     })
+}
+
+/// `host:port` of a proxy URL: after `://`, before any path, with `user:pass@` removed.
+#[must_use]
+pub fn proxy_authority(url: &str) -> Option<&str> {
+    let rest = url.split_once("://")?.1;
+    let authority = rest.split(['/', '?']).next().unwrap_or(rest);
+    Some(authority.rsplit_once('@').map_or(authority, |x| x.1))
+}
+
+/// The URL with any credentials replaced by `***`, safe to show or log.
+#[must_use]
+pub fn redact_proxy_url(url: &str) -> String {
+    let Some((scheme, rest)) = url.split_once("://") else {
+        return url
+            .rsplit_once('@')
+            .map_or_else(|| url.to_owned(), |x| format!("***@{}", x.1));
+    };
+    let end = rest.find(['/', '?']).unwrap_or(rest.len());
+    match rest[..end].rsplit_once('@') {
+        Some((_, host)) => format!("{scheme}://***@{host}{}", &rest[end..]),
+        None => url.to_owned(),
+    }
 }
 
 /// Build a kill plan for `lanes`, refusing anything that could cut bypass traffic, hide behind a
@@ -228,6 +250,42 @@ mod tests {
 
     fn ip(s: &str) -> IpAddr {
         s.parse().unwrap()
+    }
+
+    #[test]
+    fn proxy_credentials_are_ignored_for_the_lane_and_never_echoed_in_errors() {
+        let ip = |s: &str| s.parse::<IpAddr>().unwrap();
+        let l = lane_of(
+            &acc("a", "socks5://user:s3cret@203.0.113.7:1080", false),
+            None,
+        )
+        .unwrap();
+        assert_eq!((l.ip, l.port), (ip("203.0.113.7"), 1080));
+        let l = lane_of(
+            &acc("a", "socks5://user:p%40ss@[2001:db8::1]:1080/x", false),
+            None,
+        )
+        .unwrap();
+        assert_eq!((l.ip, l.port), (ip("2001:db8::1"), 1080));
+        let l = lane_of(
+            &acc("a", "socks5://user:s3cret@proxy.example:1080", false),
+            Some(ip("203.0.113.9")),
+        )
+        .unwrap();
+        assert_eq!(l.ip, ip("203.0.113.9"));
+        for url in [
+            "socks5://user:s3cret@proxy.example:1080",
+            "socks5://user:s3cret@host:notaport",
+            "user:s3cret@host",
+        ] {
+            let e = lane_of(&acc("a", url, false), None)
+                .unwrap_err()
+                .to_string();
+            assert!(!e.contains("s3cret"), "{e}");
+        }
+        assert_eq!(redact_proxy_url("socks5://u:p@h:1"), "socks5://***@h:1");
+        assert_eq!(redact_proxy_url("socks5://h:1"), "socks5://h:1");
+        assert_eq!(proxy_authority("socks5://u:p@h:1/x"), Some("h:1"));
     }
 
     #[test]

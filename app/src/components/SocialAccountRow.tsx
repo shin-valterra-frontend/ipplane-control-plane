@@ -1,5 +1,5 @@
 import { ChevronDown, ChevronRight, RotateCcw } from "lucide-react";
-import type { AccountDetail, SocialNetwork } from "../api/types";
+import type { AccountDetail, GeoDbStatus, SocialNetwork } from "../api/types";
 import { vi } from "../i18n/vi";
 import { AccountList } from "./AccountList";
 
@@ -7,11 +7,14 @@ interface Props {
   n: SocialNetwork;
   accounts: AccountDetail[];
   expanded: boolean;
+  geoDb: GeoDbStatus;
   onToggle(): void;
   onRetry(): void;
+  onProbe(id: string): Promise<void> | void;
+  onEdit(a: AccountDetail): void;
 }
 
-export function SocialAccountRow({ n, accounts, expanded, onToggle, onRetry }: Props) {
+export function SocialAccountRow({ n, accounts, expanded, geoDb, onToggle, onRetry, onProbe, onEdit }: Props) {
   const warn = n.quarantined > 0;
   const color = warn ? "var(--warning)" : "var(--healthy)";
   return (
@@ -33,7 +36,7 @@ export function SocialAccountRow({ n, accounts, expanded, onToggle, onRetry }: P
           </button>
         )}
       </div>
-      {expanded && <AccountList label={n.name} accounts={accounts} />}
+      {expanded && <AccountList label={n.name} accounts={accounts} geoDb={geoDb} onProbe={onProbe} onEdit={onEdit} />}
     </div>
   );
 }

@@ -26,9 +26,17 @@ export interface AccountDetail {
   state: string;
   blocked: boolean;
   locked: boolean;
+  /** Country the offline GeoIP database (or a probe) reports for the proxy IP. */
+  detected: string | null;
+  verdict: "match" | "mismatch" | "unknown";
+  source: "db" | "probe";
+  asn: string | null;
 }
 
+export type GeoDbStatus = "loaded" | "missing" | "broken";
+
 export interface FleetSnapshot {
+  geoDb: GeoDbStatus;
   fleetOn: boolean;
   activeSessions: number;
   online: number;
@@ -90,6 +98,63 @@ export interface DryRunResult {
   issues: string[];
   /** Safety rails that were checked (shown to the operator). */
   rails: string[];
+  /** Non-blocking findings, e.g. GEO-MISMATCH lines. */
+  warnings?: string[];
+}
+
+export type ViewMode = "full" | "compact_14";
+
+export interface WindowState {
+  x: number | null;
+  y: number | null;
+  viewMode: ViewMode;
+  alwaysOnTop: boolean;
+  trayOnMinimize: boolean;
+}
+
+export interface EditPayload {
+  id: string;
+  /** New proxy URL (never prefilled: the UI does not know the stored credentials). */
+  proxyUrl?: string;
+  /** Region code: US, UK, CA, SG, KR, JP. */
+  region?: string;
+  /** Pick a saved proxy from docs/proxy-pool.yaml instead of typing one. */
+  poolName?: string;
+  /** Separate confirmation required for locked_region (F4 island) accounts. */
+  confirmLocked?: boolean;
+}
+
+export type GeoVerdictView =
+  | { kind: "match" }
+  | { kind: "unknown" }
+  | { kind: "mismatch"; declared: string; detected: string; label: string };
+
+export interface EditPreview {
+  ok: boolean;
+  needsConfirm?: boolean;
+  error?: string;
+  diff: RuleDiffLine[];
+  blocking: string[];
+  warnings: string[];
+  newLane: string | null;
+  detected: string | null;
+  verdict: GeoVerdictView;
+  locked: boolean;
+}
+
+export interface PoolEntry {
+  name: string;
+  /** Credentials already hidden. */
+  display: string;
+  region: string | null;
+}
+
+export interface ProbeOutcome {
+  country: string;
+  exitIp: string;
+  asn: string | null;
+  declared: string;
+  verdict: GeoVerdictView;
 }
 
 /** What the UI needs from a backend. `MockApi` and `TauriApi` implement it. */
@@ -101,4 +166,15 @@ export interface FleetApi {
   rollback(action: PendingAction): Promise<void>;
   /** Run validation (verify) and return its report text. */
   diagnostics(): Promise<string>;
+  getWindowState(): Promise<WindowState>;
+  setViewMode(mode: ViewMode): Promise<void>;
+  setAlwaysOnTop(on: boolean): Promise<void>;
+  minimizeWindow(): Promise<void>;
+  closeWindow(): Promise<void>;
+  /** Ask the endpoint which country the proxy really exits from, through that proxy only. */
+  probeAccount(id: string): Promise<ProbeOutcome>;
+  getPool(): Promise<PoolEntry[]>;
+  editPreview(req: EditPayload): Promise<EditPreview>;
+  editApply(req: EditPayload): Promise<{ id: string; reloaded: boolean }>;
+  editUndo(): Promise<{ id: string; reloaded: boolean }>;
 }

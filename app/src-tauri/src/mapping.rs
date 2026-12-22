@@ -19,6 +19,13 @@ pub struct AccountRow {
     pub state: String,
     pub blocked: bool,
     pub locked: bool,
+    /// Country the offline database (or a probe) reports for the proxy IP.
+    pub detected: Option<String>,
+    /// `match`, `mismatch` or `unknown`.
+    pub verdict: String,
+    /// `db` or `probe`.
+    pub source: String,
+    pub asn: Option<String>,
 }
 
 pub struct Inputs<'a> {
@@ -30,6 +37,8 @@ pub struct Inputs<'a> {
     pub paused: bool,
     pub groups: &'a [Group],
     pub rules_total: u32,
+    /// `loaded`, `missing` or `broken`.
+    pub geo_db: &'a str,
 }
 
 fn title(s: &str) -> String {
@@ -77,9 +86,11 @@ pub fn to_ui(i: &Inputs) -> Value {
         "online": active,
         "quarantined": total - active,
         "pingMs": i.ping_ms,
+        "geoDb": i.geo_db,
         "accountList": i.accounts.iter().map(|a| json!({
             "id": a.id, "group": a.group, "region": a.region, "endpoint": a.endpoint,
             "ip": a.ip, "state": a.state, "blocked": a.blocked, "locked": a.locked,
+            "detected": a.detected, "verdict": a.verdict, "source": a.source, "asn": a.asn,
         })).collect::<Vec<_>>(),
         "rulesApplied": if i.running { i.rules_total } else { 0 },
         "rulesTotal": i.rules_total,
@@ -112,6 +123,7 @@ mod tests {
     fn groups_become_networks_and_muse_is_split_out() {
         let groups = [g("muse", 100, 100), g("ig", 42, 42), g("fb", 12, 10)];
         let v = to_ui(&Inputs {
+            geo_db: "missing",
             accounts: &[],
             ping_ms: None,
             running: true,
@@ -132,6 +144,7 @@ mod tests {
     fn dot_matrix_scales_with_health_and_has_96_dots() {
         let groups = [g("ig", 100, 50)];
         let v = to_ui(&Inputs {
+            geo_db: "missing",
             accounts: &[],
             ping_ms: None,
             running: true,
@@ -148,6 +161,7 @@ mod tests {
     #[test]
     fn stopped_engine_shows_fleet_off_and_wfp_inactive() {
         let v = to_ui(&Inputs {
+            geo_db: "missing",
             accounts: &[],
             ping_ms: None,
             running: false,
@@ -164,6 +178,7 @@ mod tests {
     #[test]
     fn ungrouped_is_shown_in_vietnamese_and_ping_is_null_when_unmeasured() {
         let v = to_ui(&Inputs {
+            geo_db: "missing",
             accounts: &[],
             ping_ms: None,
             running: false,
@@ -189,8 +204,13 @@ mod tests {
             state: "Active".into(),
             blocked: false,
             locked: false,
+            detected: Some("CA".into()),
+            verdict: "mismatch".into(),
+            source: "db".into(),
+            asn: None,
         }];
         let v = to_ui(&Inputs {
+            geo_db: "missing",
             accounts: &acc,
             ping_ms: Some(31),
             running: true,
@@ -202,11 +222,15 @@ mod tests {
         assert_eq!(v["accountList"][0]["region"], "US");
         assert_eq!(v["accountList"][0]["endpoint"], "203.0.113.12:1080");
         assert_eq!(v["pingMs"], 31);
+        assert_eq!(v["accountList"][0]["detected"], "CA");
+        assert_eq!(v["accountList"][0]["verdict"], "mismatch");
+        assert_eq!(v["geoDb"], "missing");
     }
 
     #[test]
     fn empty_fleet_does_not_divide_by_zero() {
         let v = to_ui(&Inputs {
+            geo_db: "missing",
             accounts: &[],
             ping_ms: None,
             running: false,

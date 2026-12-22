@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor as vi_waitFor, within } from "@testing-library/react";
 import { App } from "./App";
 import { MockApi } from "./api/mock";
 
@@ -10,6 +10,12 @@ async function open() {
   return { api, ...view };
 }
 
+async function openFb() {
+  const ctx = await open();
+  fireEvent.click(screen.getByRole("button", { name: /Xem tài khoản Facebook/ }));
+  return { ...ctx, list: screen.getByRole("list", { name: /Tài khoản Facebook/ }) };
+}
+
 describe("App", () => {
   it("expands a group into its accounts with region code and endpoint, never credentials", async () => {
     await open();
@@ -18,7 +24,7 @@ describe("App", () => {
     const items = within(list).getAllByRole("listitem");
     expect(items).toHaveLength(12);
     expect(items[0]!.textContent).toMatch(/fb_001/);
-    expect(items[0]!.textContent).toMatch(/\[US\]/);
+    expect(items[0]!.textContent).toMatch(/US/);
     expect(items[0]!.textContent).toMatch(/203\.0\.113\.\d+:1080/);
     expect(list.textContent).not.toContain("@");
     expect(list.textContent).toMatch(/Cách ly/);
@@ -47,5 +53,120 @@ describe("App", () => {
     await screen.findByText("Facebook");
     expect(screen.getByText("—", { exact: false, selector: "[data-testid=ping]" })).toBeTruthy();
     expect(screen.getByTestId("throughput").textContent).toMatch(/—/);
+  });
+
+  it("draws country flags as SVG next to the two-letter code (no emoji boxes)", async () => {
+    const { list } = await openFb();
+    const first = within(list).getAllByRole("listitem")[0]!;
+    expect(within(first).getByRole("img", { name: "Cờ US" })).toBeTruthy();
+    expect(first.textContent).toMatch(/US/);
+    expect(first.textContent).not.toMatch(/\u{1F1E6}|\u{1F1FA}/u);
+  });
+
+  it("a GeoIP mismatch shows both flags and the [Khai | Thực] label", async () => {
+    const { list } = await openFb();
+    const item = within(list).getAllByRole("listitem")[2]!; // fb_003: declared CA, detected US
+    expect(item.textContent).toMatch(/\[Khai: CA \| Thực: US\]/);
+    expect(within(item).getByRole("img", { name: "Cờ CA" })).toBeTruthy();
+    expect(within(item).getByRole("img", { name: "Cờ US" })).toBeTruthy();
+    expect(item.getAttribute("data-verdict")).toBe("mismatch");
+    expect(within(list).getAllByRole("listitem")[0]!.getAttribute("data-verdict")).toBe("match");
+  });
+
+  it("says the GeoIP database is missing instead of failing", async () => {
+    const api = new MockApi();
+    api.override = (s) => { s.geoDb = "missing"; s.accountList.forEach((a) => { a.detected = null; a.verdict = "unknown"; }); };
+    render(<App api={api} onClose={() => {}} />);
+    await screen.findByText("Facebook");
+    fireEvent.click(screen.getByRole("button", { name: /Xem tài khoản Facebook/ }));
+    expect(screen.getByText(/Chưa có DB GeoIP/)).toBeTruthy();
+    expect(screen.getAllByRole("listitem").length).toBeGreaterThan(0);
+  });
+
+  it("probe button asks the real exit country through the proxy and marks the source", async () => {
+    const { list, api } = await openFb();
+    fireEvent.click(within(list).getByRole("button", { name: "Kiểm tra IP thật fb_001" }));
+    await screen.findByText(/qua proxy/);
+    expect(list.textContent).toMatch(/qua proxy/);
+    expect(api.window.viewMode).toBe("full");
+  });
+
+  it("edits an account through a diff preview, then undoes it in one touch", async () => {
+    const { list, api } = await openFb();
+    fireEvent.click(within(list).getByRole("button", { name: "Sửa fb_002" }));
+    const dlg = screen.getByRole("dialog", { name: /Sửa proxy/ });
+    fireEvent.change(within(dlg).getByLabelText("Proxy URL mới"), { target: { value: "socks5://198.51.100.7:1080" } });
+    fireEvent.change(within(dlg).getByLabelText("Quốc gia (region)"), { target: { value: "CA" } });
+    fireEvent.click(within(dlg).getByRole("button", { name: "Xem trước diff" }));
+    await within(dlg).findByText(/Làn mới bị chặn/);
+    expect(api.edits).toEqual([]);
+    expect(dlg.textContent).toMatch(/\[Khai: CA \| Thực: CA\]|Khớp/);
+    fireEvent.click(within(dlg).getByRole("button", { name: "Áp dụng" }));
+    await within(dlg).findByRole("button", { name: "Hoàn tác 1 chạm" });
+    expect(api.edits).toHaveLength(1);
+    fireEvent.click(within(dlg).getByRole("button", { name: "Hoàn tác 1 chạm" }));
+    await vi_waitFor(() => expect(api.undone).toBe(1));
+    expect(screen.queryByRole("dialog", { name: /Sửa proxy/ })).toBeNull();
+  });
+
+  it("picking from the saved pool fills the form; island accounts need their own confirmation", async () => {
+    const api = new MockApi();
+    render(<App api={api} onClose={() => {}} />);
+    await screen.findByText("Facebook");
+    fireEvent.click(screen.getByRole("button", { name: "Xem tài khoản Muse" }));
+    const muse = screen.getByRole("list", { name: /Tài khoản Muse/ });
+    fireEvent.click(within(muse).getByRole("button", { name: "Sửa muse_001" })); // locked island in the mock
+    const dlg = screen.getByRole("dialog", { name: /Sửa proxy/ });
+    expect(dlg.textContent).toMatch(/khóa vùng/);
+    await within(dlg).findByRole("option", { name: /CA-resi-1/ });
+    fireEvent.change(within(dlg).getByLabelText("Chọn từ pool"), { target: { value: "CA-resi-1" } });
+    expect((within(dlg).getByLabelText("Quốc gia (region)") as HTMLSelectElement).value).toBe("CA");
+    const preview = within(dlg).getByRole("button", { name: "Xem trước diff" });
+    expect((preview as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(within(dlg).getByLabelText(/Tôi xác nhận/));
+    expect((preview as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it("compact mode: 1 click to the 14% card with sessions, quarantine count, toggle and a way back", async () => {
+    const { api } = await open();
+    fireEvent.click(screen.getByRole("button", { name: "Thu gọn 14%" }));
+    const card = await screen.findByRole("region", { name: "Thẻ thu gọn" });
+    expect(api.windowCalls).toContain("setViewMode:compact_14");
+    expect(card.textContent).toMatch(/100/);
+    expect(card.textContent).toMatch(/Cách ly/);
+    expect(card.textContent).toMatch(/WFP ACTIVE/);
+    expect(card.textContent).toMatch(/TAILSCALE v6/);
+    expect(within(card).getByRole("switch")).toBeTruthy();
+    expect(screen.queryByText("Facebook")).toBeNull();
+    fireEvent.click(within(card).getByRole("button", { name: "Mở lại full" }));
+    await screen.findByText("Facebook");
+    expect(api.windowCalls).toContain("setViewMode:full");
+  });
+
+  it("pin toggle is available on the compact card", async () => {
+    const { api } = await open();
+    fireEvent.click(screen.getByRole("button", { name: "Thu gọn 14%" }));
+    const card = await screen.findByRole("region", { name: "Thẻ thu gọn" });
+    fireEvent.click(within(card).getByRole("button", { name: "Ghim nổi" }));
+    await vi_waitFor(() => expect(api.windowCalls).toContain("setAlwaysOnTop:true"));
+  });
+
+  it("the - button minimizes the window to the taskbar", async () => {
+    const { api } = await open();
+    fireEvent.click(screen.getByRole("button", { name: "Thu nhỏ xuống taskbar" }));
+    await vi_waitFor(() => expect(api.windowCalls).toContain("minimize"));
+  });
+
+  it("the × button closes through the window layer", async () => {
+    const { api } = await open();
+    fireEvent.click(screen.getByRole("button", { name: "Đóng" }));
+    await vi_waitFor(() => expect(api.windowCalls).toContain("close"));
+  });
+
+  it("restores the remembered mode at start", async () => {
+    const api = new MockApi();
+    api.window = { x: 1, y: 2, viewMode: "compact_14", alwaysOnTop: false, trayOnMinimize: false };
+    render(<App api={api} onClose={() => {}} />);
+    await screen.findByRole("region", { name: "Thẻ thu gọn" });
   });
 });

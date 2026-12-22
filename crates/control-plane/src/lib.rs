@@ -2,10 +2,13 @@
 #![warn(clippy::missing_errors_doc)]
 //! `ipplane-control-plane`: intent, reconciler skeleton, capability lease and coalescing.
 
+pub mod accounts_edit;
 pub mod capability;
 pub mod cli;
 pub mod coalesce;
 pub mod fleet;
+pub mod geo;
+pub mod geo_probe;
 pub mod intent;
 pub mod policy;
 pub mod policy_loader;

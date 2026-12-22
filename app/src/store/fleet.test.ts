@@ -68,10 +68,29 @@ describe("fleet store", () => {
     expect(ctx.store.getState().snapshot!.quarantined).toBeLessThan(before);
   });
 
-  it("mini capsule mode toggles", () => {
-    expect(ctx.store.getState().mini).toBe(false);
-    ctx.store.getState().setMini(true);
-    expect(ctx.store.getState().mini).toBe(true);
+  it("compact mode switches the window and keeps everything running", async () => {
+    await ctx.store.getState().load();
+    expect(ctx.store.getState().viewMode).toBe("full");
+    await ctx.store.getState().setViewMode("compact_14");
+    expect(ctx.store.getState().viewMode).toBe("compact_14");
+    expect(ctx.api.windowCalls).toContain("setViewMode:compact_14");
+    expect(ctx.store.getState().snapshot).not.toBeNull();
+    await ctx.store.getState().setViewMode("full");
+    expect(ctx.store.getState().viewMode).toBe("full");
+  });
+
+  it("restores the remembered view mode and pin on start", async () => {
+    ctx.api.window = { x: 10, y: 20, viewMode: "compact_14", alwaysOnTop: true, trayOnMinimize: false };
+    await ctx.store.getState().loadWindowState();
+    expect(ctx.store.getState().viewMode).toBe("compact_14");
+    expect(ctx.store.getState().alwaysOnTop).toBe(true);
+  });
+
+  it("minimize and pin go to the window layer", async () => {
+    await ctx.store.getState().minimize();
+    await ctx.store.getState().setAlwaysOnTop(true);
+    expect(ctx.api.windowCalls).toEqual(["minimize", "setAlwaysOnTop:true"]);
+    expect(ctx.store.getState().alwaysOnTop).toBe(true);
   });
 
   it("backend errors are surfaced, not thrown", async () => {
@@ -79,5 +98,54 @@ describe("fleet store", () => {
     await ctx.store.getState().load();
     expect(ctx.store.getState().error).toContain("mất kết nối");
     expect(ctx.store.getState().snapshot).toBeNull();
+  });
+
+  describe("account editor", () => {
+    const acc = () => ctx.store.getState().snapshot!.accountList.find((a) => a.id === "fb_003")!;
+
+    it("opens, previews (no write), applies and can be undone in one touch", async () => {
+      await ctx.store.getState().load();
+      ctx.store.getState().openEditor(acc());
+      await ctx.store.getState().previewEdit({ proxyUrl: "socks5://198.51.100.7:1080", region: "CA" });
+      const ed = ctx.store.getState().editor!;
+      expect(ed.stage).toBe("preview");
+      expect(ed.preview!.ok).toBe(true);
+      expect(ctx.api.edits).toEqual([]);
+      await ctx.store.getState().applyEdit();
+      expect(ctx.store.getState().editor!.stage).toBe("applied");
+      expect(ctx.api.edits).toHaveLength(1);
+      await ctx.store.getState().undoEdit();
+      expect(ctx.api.undone).toBe(1);
+      expect(ctx.store.getState().editor).toBeNull();
+    });
+
+    it("an island account needs the separate confirmation before it can be previewed", async () => {
+      await ctx.store.getState().load();
+      const island = ctx.store.getState().snapshot!.accountList.find((a) => a.locked)!;
+      ctx.store.getState().openEditor(island);
+      await ctx.store.getState().previewEdit({ proxyUrl: "socks5://198.51.100.9:1080" });
+      expect(ctx.store.getState().editor!.stage).toBe("form");
+      expect(ctx.store.getState().editor!.needsConfirm).toBe(true);
+      await ctx.store.getState().previewEdit({ proxyUrl: "socks5://198.51.100.9:1080", confirmLocked: true });
+      expect(ctx.store.getState().editor!.stage).toBe("preview");
+    });
+
+    it("a blocking preview cannot be applied", async () => {
+      await ctx.store.getState().load();
+      ctx.api.blockEdits = ["lane trùng với ig_001"];
+      ctx.store.getState().openEditor(acc());
+      await ctx.store.getState().previewEdit({ proxyUrl: "socks5://203.0.113.10:1080" });
+      await ctx.store.getState().applyEdit();
+      expect(ctx.api.edits).toEqual([]);
+      expect(ctx.store.getState().editor!.stage).toBe("preview");
+    });
+
+    it("probe stores the real country next to the declared one", async () => {
+      await ctx.store.getState().load();
+      await ctx.store.getState().probe("fb_003");
+      const a = acc();
+      expect(a.source).toBe("probe");
+      expect(a.detected).toBe("CA");
+    });
   });
 });

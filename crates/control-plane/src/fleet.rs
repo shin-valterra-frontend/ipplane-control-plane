@@ -303,7 +303,11 @@ struct AccState {
 }
 
 /// The running fleet: per-account isolation, blast pause, probation recovery, rollback.
+/// Rebuilds the plan from the config files on disk (for `reload_account`).
+pub type Reloader = Box<dyn Fn() -> Result<FleetPlan, String>>;
+
 pub struct Fleet<B: FleetBackend> {
+    reloader: Option<Reloader>,
     plan: FleetPlan,
     backend: B,
     clock: Arc<dyn Clock>,
@@ -347,6 +351,7 @@ impl<B: FleetBackend> Fleet<B> {
             })
             .collect();
         let mut fleet = Self {
+            reloader: None,
             guard: CanaryGuard::new(ipplane_domain::canary::CanaryPolicy::default()),
             isolator: AsnIsolator::new(ASN_THRESHOLD, ASN_WINDOW_MS),
             plan,
@@ -643,6 +648,87 @@ impl<B: FleetBackend> Fleet<B> {
                 }
             })
             .collect()
+    }
+
+    /// Install the function that rebuilds the plan from the files on disk.
+    pub fn set_reloader(&mut self, r: Reloader) {
+        self.reloader = Some(r);
+    }
+
+    /// Re-read the config and apply the change of **one** account (its proxy, region, lane and
+    /// profile) to the running fleet, leaving every other account, its state and its lane
+    /// untouched. A blocked lane is moved: the old block is released, the new lane is blocked.
+    ///
+    /// Refused (nothing changes) when the new config leaves the account without a safe lane, makes
+    /// any other account worse, or the old block cannot be released.
+    ///
+    /// # Errors
+    /// [`FleetError::UnknownAccount`], or [`FleetError::Backend`] with the reason it was refused.
+    pub fn reload_account(&mut self, who: &AccountId) -> Result<String, FleetError> {
+        let reloader = self
+            .reloader
+            .as_ref()
+            .ok_or_else(|| FleetError::Backend("không có bộ nạp lại cấu hình".into()))?;
+        let new_plan = reloader().map_err(FleetError::Backend)?;
+        let idx = self
+            .plan
+            .entries
+            .iter()
+            .position(|e| &e.id == who)
+            .ok_or_else(|| FleetError::UnknownAccount(who.clone()))?;
+        let new_entry = new_plan
+            .entries
+            .iter()
+            .find(|e| &e.id == who)
+            .ok_or_else(|| FleetError::UnknownAccount(who.clone()))?
+            .clone();
+        if new_entry.lane.is_none() {
+            return Err(FleetError::Backend(format!(
+                "{}: cấu hình mới không có làn an toàn ({}); giữ nguyên cấu hình cũ",
+                who.0,
+                new_entry.issues.join("; ")
+            )));
+        }
+        for old in &self.plan.entries {
+            if &old.id == who {
+                continue;
+            }
+            let worse = new_plan
+                .entries
+                .iter()
+                .find(|n| n.id == old.id)
+                .is_some_and(|n| n.issues.len() > old.issues.len());
+            if worse {
+                return Err(FleetError::Backend(format!(
+                    "{}: cấu hình mới làm xấu đi tài khoản {} (ví dụ trùng làn); giữ nguyên cấu hình cũ",
+                    who.0, old.id.0
+                )));
+            }
+        }
+        if self.state.get(who).is_some_and(|s| s.blocked) {
+            self.release_lane(who)?;
+            if self.state.get(who).is_some_and(|s| s.blocked) {
+                return Err(FleetError::Backend(format!(
+                    "{}: không gỡ được khóa làn cũ; giữ nguyên cấu hình cũ",
+                    who.0
+                )));
+            }
+        }
+        self.plan.entries[idx] = new_entry;
+        let dead = matches!(
+            self.state[who].session,
+            SessionState::Failover | SessionState::Quarantined
+        );
+        if dead {
+            self.kill_lane_if_configured(who)?;
+        }
+        let lane = self.plan.entries[idx]
+            .lane
+            .as_ref()
+            .map(|l| format!("{}:{}", l.ip, l.port));
+        let msg = format!("{}: reloaded, lane {}", who.0, lane.unwrap_or_default());
+        self.log.push(msg.clone());
+        Ok(msg)
     }
 
     /// Whether the backend's rules are currently in force.
@@ -1248,6 +1334,139 @@ mod tests {
             "host.example:8080"
         );
         assert_eq!(proxy_endpoint("garbage"), "?");
+    }
+
+    fn reloader_with(edit: impl Fn(&mut FleetConfig) + 'static) -> Reloader {
+        Box::new(move || {
+            let mut cfg = config(ACCOUNTS);
+            edit(&mut cfg);
+            FleetPlan::build(&cfg).map_err(|e| e.to_string())
+        })
+    }
+
+    fn set_proxy(cfg: &mut FleetConfig, who: &str, url: &str) {
+        cfg.accounts
+            .iter_mut()
+            .find(|a| a.id.0 == who)
+            .unwrap()
+            .proxy_url = url.into();
+    }
+
+    #[test]
+    fn reload_moves_a_blocked_lane_for_one_account_only() {
+        let (mut fleet, fake, _c) = running();
+        fleet.on_signal(&id("acc_us_01"), &netfail()).unwrap();
+        fleet.on_signal(&id("acc_ca_01"), &netfail()).unwrap();
+        let before = fake.events().len();
+        fleet.set_reloader(reloader_with(|c| {
+            set_proxy(c, "acc_us_01", "socks5://203.0.113.200:1080")
+        }));
+        let msg = fleet.reload_account(&id("acc_us_01")).unwrap();
+        assert!(msg.contains("203.0.113.200:1080"), "{msg}");
+        let ev = fake.events()[before..].to_vec();
+        assert_eq!(
+            ev,
+            ["release:acc_us_01", "kill:acc_us_01"],
+            "only that account touched: {ev:?}"
+        );
+        let r = fleet.status();
+        assert!(row(&r, "acc_us_01").lane_blocked);
+        assert!(
+            row(&r, "acc_ca_01").lane_blocked,
+            "the other dead account stays blocked"
+        );
+        assert_eq!(row(&r, "acc_us_01").state, SessionState::Failover);
+    }
+
+    #[test]
+    fn reload_of_a_healthy_account_changes_no_rules() {
+        let (mut fleet, fake, _c) = running();
+        let before = fake.events().len();
+        fleet.set_reloader(reloader_with(|c| {
+            set_proxy(c, "acc_us_01", "socks5://203.0.113.201:1080")
+        }));
+        fleet.reload_account(&id("acc_us_01")).unwrap();
+        assert_eq!(fake.events().len(), before);
+        // a later failure now blocks the NEW lane
+        fleet.on_signal(&id("acc_us_01"), &netfail()).unwrap();
+        assert!(fake.events().contains(&"kill:acc_us_01".to_string()));
+    }
+
+    #[test]
+    fn reload_is_refused_when_the_new_lane_is_unsafe_and_nothing_changes() {
+        let (mut fleet, fake, _c) = running();
+        fleet.on_signal(&id("acc_us_01"), &netfail()).unwrap();
+        let before = fake.events().len();
+        // unresolved hostname: no lane
+        fleet.set_reloader(reloader_with(|c| {
+            set_proxy(c, "acc_us_01", "socks5://nowhere.example:1080");
+            c.resolved.remove(&id("acc_us_01"));
+        }));
+        let e = fleet
+            .reload_account(&id("acc_us_01"))
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("không có làn an toàn"), "{e}");
+        // lands on a Tailscale address: refused by the rails
+        fleet.set_reloader(reloader_with(|c| {
+            set_proxy(c, "acc_us_01", "socks5://100.64.1.2:1080")
+        }));
+        assert!(fleet.reload_account(&id("acc_us_01")).is_err());
+        assert_eq!(
+            fake.events().len(),
+            before,
+            "no backend call, old block kept"
+        );
+        assert!(row(&fleet.status(), "acc_us_01").lane_blocked);
+    }
+
+    #[test]
+    fn reload_is_refused_when_it_would_collide_with_another_account() {
+        let (mut fleet, fake, _c) = running();
+        let before = fake.events().len();
+        // acc_ca_01 gets the lane of acc_us_01 (203.0.113.11 in `config`)
+        fleet.set_reloader(reloader_with(|c| {
+            set_proxy(c, "acc_ca_01", "socks5://203.0.113.11:1080")
+        }));
+        let cfg = config(ACCOUNTS);
+        let us_ip = cfg.resolved[&id("acc_us_01")];
+        fleet.set_reloader(reloader_with(move |c| {
+            set_proxy(c, "acc_ca_01", &format!("socks5://{us_ip}:1080"))
+        }));
+        let e = fleet
+            .reload_account(&id("acc_ca_01"))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            e.contains("không có làn an toàn") || e.contains("làm xấu"),
+            "{e}"
+        );
+        assert_eq!(fake.events().len(), before);
+    }
+
+    #[test]
+    fn reload_keeps_the_old_config_when_the_old_block_cannot_be_released() {
+        let (mut fleet, fake, _c) = running();
+        fleet.on_signal(&id("acc_us_01"), &netfail()).unwrap();
+        fake.fail_release.lock().unwrap().push("acc_us_01".into());
+        fleet.set_reloader(reloader_with(|c| {
+            set_proxy(c, "acc_us_01", "socks5://203.0.113.200:1080")
+        }));
+        assert!(fleet.reload_account(&id("acc_us_01")).is_err());
+        assert!(row(&fleet.status(), "acc_us_01").lane_blocked);
+        let old_ip = config(ACCOUNTS).resolved[&id("acc_us_01")];
+        assert_eq!(fleet.plan.entries[1].lane.as_ref().unwrap().ip, old_ip);
+    }
+
+    #[test]
+    fn reload_without_a_reloader_or_for_an_unknown_account_is_an_error() {
+        let (mut fleet, _f, _c) = running();
+        assert!(fleet.reload_account(&id("acc_us_01")).is_err());
+        fleet.set_reloader(reloader_with(|_| {}));
+        assert!(matches!(
+            fleet.reload_account(&id("nope")),
+            Err(FleetError::UnknownAccount(_))
+        ));
     }
 
     #[test]

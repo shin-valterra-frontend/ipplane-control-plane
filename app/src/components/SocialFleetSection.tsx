@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { ChevronDown, ChevronUp } from "lucide-react";
-import type { AccountDetail, FleetSnapshot, SocialId } from "../api/types";
+import type { AccountDetail, FleetSnapshot, GeoDbStatus, SocialId } from "../api/types";
 import { vi } from "../i18n/vi";
 import { DotMatrix } from "./DotMatrix";
 import { SocialAccountRow } from "./SocialAccountRow";
@@ -9,12 +9,15 @@ import { SparklinePair } from "./SparklinePair";
 interface Props {
   s: FleetSnapshot["social"];
   accounts: AccountDetail[];
+  geoDb: GeoDbStatus;
+  onProbe(id: string): Promise<void> | void;
+  onEdit(a: AccountDetail): void;
   onSync(): void;
   onDryRun(): void;
   onRetry(n: SocialId): void;
 }
 
-export function SocialFleetSection({ s, accounts, onSync, onDryRun, onRetry }: Props) {
+export function SocialFleetSection({ s, accounts, geoDb, onProbe, onEdit, onSync, onDryRun, onRetry }: Props) {
   const [open, setOpen] = useState(true);
   const [expanded, setExpanded] = useState<string | null>(null);
   return (
@@ -50,6 +53,9 @@ export function SocialFleetSection({ s, accounts, onSync, onDryRun, onRetry }: P
                 <SocialAccountRow key={n.id} n={n}
                   accounts={accounts.filter((a) => a.group === n.id)}
                   expanded={expanded === n.id}
+                  geoDb={geoDb}
+                  onProbe={onProbe}
+                  onEdit={onEdit}
                   onToggle={() => setExpanded(expanded === n.id ? null : n.id)}
                   onRetry={() => onRetry(n.id)} />
               ))}

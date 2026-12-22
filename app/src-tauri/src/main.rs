@@ -8,12 +8,22 @@
 mod engine;
 mod mapping;
 mod probe;
+mod window_state;
 
 use std::path::PathBuf;
 use std::sync::Mutex;
 
+use tauri::{LogicalSize, Manager, PhysicalPosition, WebviewWindow, WindowEvent};
+use window_state::{ViewMode, WindowSettings};
+
+use ipplane_control_plane::accounts_edit::{self, Applied, EditError, EditRequest};
 use ipplane_control_plane::cli::{load_fleet_config, system_resolver};
 use ipplane_control_plane::fleet::{proxy_endpoint, FleetPlan};
+use ipplane_control_plane::geo::{
+    mismatch_label, normalize, verdict, CachedLookup, CountryLookup, GeoDb, GeoVerdict,
+};
+use ipplane_control_plane::geo_probe::{probe_via_proxy, ProbeResult, DEFAULT_TARGET};
+use ipplane_domain::accounts_loader::Region;
 use serde_json::{json, Value};
 
 use engine::Engine;
@@ -21,6 +31,14 @@ use mapping::{to_ui, AccountRow, Group, Inputs};
 
 struct AppState {
     engine: Mutex<Option<Engine>>,
+    /// Remembered window position, mode, pin and tray preference.
+    win: Mutex<WindowSettings>,
+    /// Offline GeoIP database with a per-IP cache (reloaded when the file appears).
+    geo: Mutex<CachedLookup<GeoDb>>,
+    /// Results of "Kiểm tra IP thật", keyed by account id and proxy endpoint.
+    probes: Mutex<std::collections::HashMap<(String, String), ProbeResult>>,
+    /// The last saved edit, for one-touch undo.
+    last_edit: Mutex<Option<Applied>>,
     /// Last proxy latency probe: when, and the median in ms.
     ping: Mutex<Option<(std::time::Instant, Option<u32>)>>,
 }
@@ -110,6 +128,10 @@ fn plan_rows(p: &FleetPlan) -> Vec<AccountRow> {
             state: "Stopped".into(),
             blocked: false,
             locked: e.locked,
+            detected: None,
+            verdict: "unknown".into(),
+            source: "db".into(),
+            asn: None,
         })
         .collect()
 }
@@ -138,7 +160,7 @@ fn snapshot_json(st: &AppState) -> Result<Value, String> {
                     .collect()
             })
             .unwrap_or_default();
-        let rows: Vec<AccountRow> = v["accounts"]
+        let mut rows: Vec<AccountRow> = v["accounts"]
             .as_array()
             .map(|a| {
                 a.iter()
@@ -151,12 +173,18 @@ fn snapshot_json(st: &AppState) -> Result<Value, String> {
                         state: x["state"].as_str().unwrap_or("?").to_owned(),
                         blocked: x["blocked"].as_bool().unwrap_or(false),
                         locked: x["locked"].as_bool().unwrap_or(false),
+                        detected: None,
+                        verdict: "unknown".into(),
+                        source: "db".into(),
+                        asn: None,
                     })
                     .collect()
             })
             .unwrap_or_default();
+        let geo_db = enrich_geo(st, &mut rows);
         let ping = ping_ms(st, &rows);
         return Ok(to_ui(&Inputs {
+            geo_db,
             accounts: &rows,
             ping_ms: ping,
             running: true,
@@ -166,9 +194,11 @@ fn snapshot_json(st: &AppState) -> Result<Value, String> {
             rules_total,
         }));
     }
-    let rows = plan_rows(&p);
+    let mut rows = plan_rows(&p);
+    let geo_db = enrich_geo(st, &mut rows);
     let ping = ping_ms(st, &rows);
     Ok(to_ui(&Inputs {
+        geo_db,
         accounts: &rows,
         ping_ms: ping,
         running: false,
@@ -185,7 +215,7 @@ fn get_snapshot(st: tauri::State<AppState>) -> Result<Value, String> {
 }
 
 #[tauri::command]
-fn dry_run(action: Value) -> Result<Value, String> {
+fn dry_run(st: tauri::State<AppState>, action: Value) -> Result<Value, String> {
     let p = plan()?;
     let kind = action["kind"].as_str().unwrap_or("");
     let mut lines: Vec<Value> = p
@@ -206,10 +236,21 @@ fn dry_run(action: Value) -> Result<Value, String> {
         "retryQuarantine" => lines.insert(0, json!({ "op": "add", "rule": "check <tài khoản cách ly> clean (1 nhịp probation)" })),
         _ => {}
     }
+    // Country mismatches are warnings (they do not block applying), listed like `ipplane validate`.
+    let warnings: Vec<String> = {
+        let geo = geo_for_edit(&st)?;
+        let status = geo.inner().status();
+        let findings = ipplane_control_plane::geo::check_plan(&p, &*geo);
+        ipplane_control_plane::geo::render_findings(status, &findings)
+            .lines()
+            .map(str::to_owned)
+            .collect()
+    };
     Ok(json!({
         "ok": issues.is_empty(),
         "lines": lines,
         "issues": issues,
+        "warnings": warnings,
         "rails": ["BLOCK weight < mọi PERMIT", "Control permit giữ nguyên", "F4: UK island không bị lật"],
     }))
 }
@@ -334,18 +375,407 @@ fn diagnostics() -> Result<String, String> {
     ))
 }
 
+/// Fill each row with the detected country: a probe result if there is one, else the offline
+/// database. Returns the database status. A missing database is a normal state.
+fn enrich_geo(st: &AppState, rows: &mut [AccountRow]) -> &'static str {
+    let Ok(mut geo) = st.geo.lock() else {
+        return "missing";
+    };
+    if geo.inner().status() != "loaded" && root().join(ipplane_control_plane::geo::DB_FILE).exists()
+    {
+        *geo = CachedLookup::new(GeoDb::load_from_root(&root()));
+    }
+    let probes = st.probes.lock().ok();
+    for r in rows.iter_mut() {
+        let probed = probes
+            .as_ref()
+            .and_then(|p| p.get(&(r.id.clone(), r.endpoint.clone())));
+        let (detected, source, asn) = match probed {
+            Some(p) => (Some(p.country.clone()), "probe", p.asn.clone()),
+            None => (
+                r.ip.as_ref()
+                    .and_then(|ip| ip.parse().ok())
+                    .and_then(|ip| geo.country(ip))
+                    .map(|c| normalize(&c)),
+                "db",
+                None,
+            ),
+        };
+        r.verdict = match verdict(&r.region, detected.as_deref()) {
+            GeoVerdict::Match => "match",
+            GeoVerdict::Mismatch { .. } => "mismatch",
+            GeoVerdict::Unknown => "unknown",
+        }
+        .to_owned();
+        r.detected = detected;
+        r.source = source.to_owned();
+        r.asn = asn;
+    }
+    geo.inner().status()
+}
+
+fn resolve_system(host: &str, port: u16) -> Option<std::net::IpAddr> {
+    system_resolver(host, port)
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+}
+
+fn verdict_json(v: &GeoVerdict) -> Value {
+    match v {
+        GeoVerdict::Match => json!({ "kind": "match" }),
+        GeoVerdict::Mismatch { declared, detected } => json!({
+            "kind": "mismatch", "declared": declared, "detected": detected,
+            "label": mismatch_label(declared, detected),
+        }),
+        GeoVerdict::Unknown => json!({ "kind": "unknown" }),
+    }
+}
+
+/// Build an [`EditRequest`] from the UI payload; a pool name supplies the URL and region.
+fn edit_request(req: &Value) -> Result<EditRequest, String> {
+    let id = req["id"].as_str().ok_or("thiếu id")?.to_owned();
+    let mut proxy_url = req["proxyUrl"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    let mut region = req["region"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .map(|c| Region::from_code(c).ok_or_else(|| format!("mã nước không hỗ trợ: {c}")))
+        .transpose()?;
+    if let Some(name) = req["poolName"].as_str().filter(|s| !s.is_empty()) {
+        let pool = accounts_edit::load_pool(&root()).map_err(|e| e.to_string())?;
+        let e = pool
+            .iter()
+            .find(|e| e.name == name)
+            .ok_or_else(|| format!("không có `{name}` trong proxy-pool.yaml"))?;
+        proxy_url = Some(e.proxy_url.clone());
+        if region.is_none() {
+            region = e.region;
+        }
+    }
+    Ok(EditRequest {
+        id,
+        proxy_url,
+        region,
+        confirm_locked: req["confirmLocked"].as_bool().unwrap_or(false),
+    })
+}
+
+fn geo_for_edit(st: &AppState) -> Result<std::sync::MutexGuard<'_, CachedLookup<GeoDb>>, String> {
+    let mut g = st.geo.lock().map_err(|e| e.to_string())?;
+    if g.inner().status() != "loaded" {
+        *g = CachedLookup::new(GeoDb::load_from_root(&root()));
+    }
+    Ok(g)
+}
+
+#[tauri::command]
+fn get_pool() -> Result<Value, String> {
+    let pool = accounts_edit::load_pool(&root()).map_err(|e| e.to_string())?;
+    Ok(Value::Array(
+        pool.iter()
+            .map(|e| {
+                json!({
+                    "name": e.name,
+                    "display": ipplane_domain::killswitch::redact_proxy_url(&e.proxy_url),
+                    "region": e.region.map(|r| r.code()),
+                })
+            })
+            .collect(),
+    ))
+}
+
+#[tauri::command]
+fn edit_preview(st: tauri::State<AppState>, req: Value) -> Result<Value, String> {
+    let r = edit_request(&req)?;
+    let geo = geo_for_edit(&st)?;
+    match accounts_edit::preview_edit(&root(), &r, &*geo, &resolve_system) {
+        Ok(p) => Ok(json!({
+            "ok": p.blocking.is_empty(),
+            "diff": p.diff.iter().map(|(op, line)| json!({ "op": if *op == '-' { "remove" } else { "add" }, "rule": line })).collect::<Vec<_>>(),
+            "blocking": p.blocking, "warnings": p.warnings, "newLane": p.new_lane,
+            "detected": p.detected, "verdict": verdict_json(&p.verdict), "locked": p.locked,
+        })),
+        Err(EditError::LockedNeedsConfirm) => Ok(json!({
+            "ok": false, "needsConfirm": true, "error": EditError::LockedNeedsConfirm.to_string(),
+        })),
+        Err(e) => Ok(json!({ "ok": false, "error": e.to_string() })),
+    }
+}
+
+#[tauri::command]
+fn edit_apply(st: tauri::State<AppState>, req: Value) -> Result<Value, String> {
+    let r = edit_request(&req)?;
+    let applied = {
+        let geo = geo_for_edit(&st)?;
+        accounts_edit::apply_to_disk(&root(), &r, &*geo, &resolve_system, now_ms())
+            .map_err(|e| e.to_string())?
+    };
+    let mut reloaded = false;
+    if let Some(e) = st.engine.lock().map_err(|e| e.to_string())?.as_mut() {
+        match e.call(&format!("reload-account {}", r.id)) {
+            Ok(reply) if !reply.starts_with("error") => reloaded = true,
+            Ok(reply) => {
+                accounts_edit::undo(&root(), &applied).map_err(|e| e.to_string())?;
+                return Err(format!("engine từ chối, đã hoàn tác file: {reply}"));
+            }
+            Err(err) => {
+                accounts_edit::undo(&root(), &applied).map_err(|e| e.to_string())?;
+                return Err(format!(
+                    "không áp dụng được vào engine, đã hoàn tác file: {err}"
+                ));
+            }
+        }
+    }
+    *st.last_edit.lock().map_err(|e| e.to_string())? = Some(applied);
+    if let Ok(mut p) = st.probes.lock() {
+        p.retain(|(id, _), _| *id != r.id); // the old probe no longer describes this proxy
+    }
+    Ok(json!({ "id": r.id, "reloaded": reloaded, "canUndo": true }))
+}
+
+#[tauri::command]
+fn edit_undo(st: tauri::State<AppState>) -> Result<Value, String> {
+    let applied = st
+        .last_edit
+        .lock()
+        .map_err(|e| e.to_string())?
+        .take()
+        .ok_or("không có thay đổi nào để hoàn tác")?;
+    accounts_edit::undo(&root(), &applied).map_err(|e| e.to_string())?;
+    let mut reloaded = false;
+    if let Some(e) = st.engine.lock().map_err(|e| e.to_string())?.as_mut() {
+        reloaded = e
+            .call(&format!("reload-account {}", applied.id))
+            .is_ok_and(|r| !r.starts_with("error"));
+    }
+    Ok(json!({ "id": applied.id, "reloaded": reloaded }))
+}
+
+/// "Kiểm tra IP thật": ask the endpoint through the account's own proxy; never directly.
+#[tauri::command]
+fn probe_account(st: tauri::State<AppState>, id: String) -> Result<Value, String> {
+    let p = plan()?;
+    let e = p
+        .entries
+        .iter()
+        .find(|e| e.id.0 == id)
+        .ok_or("không có tài khoản này")?;
+    let endpoint = proxy_endpoint(&e.account.proxy_url);
+    let declared = e.account.region.code().to_owned();
+    let res = probe_via_proxy(
+        &e.account.proxy_url,
+        &DEFAULT_TARGET,
+        std::time::Duration::from_secs(8),
+    )
+    .map_err(|e| e.to_string())?;
+    let v = verdict(&declared, Some(&res.country));
+    st.probes
+        .lock()
+        .map_err(|e| e.to_string())?
+        .insert((id, endpoint), res.clone());
+    Ok(json!({
+        "country": res.country, "exitIp": res.exit_ip, "asn": res.asn,
+        "declared": declared, "verdict": verdict_json(&v),
+    }))
+}
+
+fn settings_file(app: &tauri::AppHandle) -> PathBuf {
+    app.path()
+        .app_config_dir()
+        .unwrap_or_else(|_| PathBuf::from("."))
+        .join("window-state.json")
+}
+
+fn persist(app: &tauri::AppHandle, st: &AppState) {
+    if let Ok(s) = st.win.lock() {
+        let _ = window_state::save(&settings_file(app), &s);
+    }
+}
+
+fn show_window(app: &tauri::AppHandle) {
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.show();
+        let _ = w.unminimize();
+        let _ = w.set_focus();
+    }
+}
+
+fn apply_mode(w: &WebviewWindow, s: &WindowSettings) -> Result<(), String> {
+    let (width, height) = s.view_mode.size();
+    w.set_size(LogicalSize::new(f64::from(width), f64::from(height)))
+        .map_err(|e| e.to_string())?;
+    w.set_always_on_top(s.effective_on_top())
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn get_window_state(st: tauri::State<AppState>) -> Result<Value, String> {
+    let s = st.win.lock().map_err(|e| e.to_string())?.clone();
+    serde_json::to_value(s).map_err(|e| e.to_string())
+}
+
+/// Switch between the full window and the ~14% compact card. Nothing running is touched.
+#[tauri::command]
+fn set_view_mode(
+    app: tauri::AppHandle,
+    window: WebviewWindow,
+    st: tauri::State<AppState>,
+    mode: String,
+) -> Result<(), String> {
+    let mode = ViewMode::parse(&mode).ok_or("chế độ không hợp lệ")?;
+    {
+        let mut s = st.win.lock().map_err(|e| e.to_string())?;
+        s.view_mode = mode;
+        apply_mode(&window, &s)?;
+    }
+    persist(&app, &st);
+    Ok(())
+}
+
+#[tauri::command]
+fn set_always_on_top_pref(
+    app: tauri::AppHandle,
+    window: WebviewWindow,
+    st: tauri::State<AppState>,
+    on: bool,
+) -> Result<(), String> {
+    {
+        let mut s = st.win.lock().map_err(|e| e.to_string())?;
+        s.always_on_top = on;
+        apply_mode(&window, &s)?;
+    }
+    persist(&app, &st);
+    Ok(())
+}
+
+/// The `-` button: minimize to the taskbar, or hide to the tray when that option is on.
+#[tauri::command]
+fn minimize_window(window: WebviewWindow, st: tauri::State<AppState>) -> Result<(), String> {
+    let tray = st.win.lock().map_err(|e| e.to_string())?.tray_on_minimize;
+    if tray {
+        window.hide().map_err(|e| e.to_string())
+    } else {
+        window.minimize().map_err(|e| e.to_string())
+    }
+}
+
+/// The `×` button. A webview's own `window.close()` is not reliable inside Tauri.
+#[tauri::command]
+fn close_window(window: WebviewWindow) -> Result<(), String> {
+    window.close().map_err(|e| e.to_string())
+}
+
+fn setup_window(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
+    let handle = app.handle().clone();
+    let settings = window_state::load(&settings_file(&handle));
+    if let Some(st) = app.try_state::<AppState>() {
+        *st.win.lock().map_err(|e| e.to_string())? = settings.clone();
+    }
+    if let Some(w) = app.get_webview_window("main") {
+        apply_mode(&w, &settings)?;
+        if let (Some(x), Some(y)) = (settings.x, settings.y) {
+            let monitors: Vec<window_state::Rect> = w
+                .available_monitors()
+                .unwrap_or_default()
+                .iter()
+                .map(|m| {
+                    (
+                        m.position().x,
+                        m.position().y,
+                        m.size().width,
+                        m.size().height,
+                    )
+                })
+                .collect();
+            if window_state::is_visible((x, y), settings.view_mode.size(), &monitors) {
+                let _ = w.set_position(PhysicalPosition::new(x, y));
+            }
+        }
+    }
+    if settings.tray_on_minimize {
+        use tauri::menu::{MenuBuilder, MenuItemBuilder};
+        use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+        let open = MenuItemBuilder::with_id("open", "Mở IppLane").build(app)?;
+        let quit = MenuItemBuilder::with_id("quit", "Thoát").build(app)?;
+        let menu = MenuBuilder::new(app).items(&[&open, &quit]).build()?;
+        let mut tray = TrayIconBuilder::new()
+            .menu(&menu)
+            .on_menu_event(|app, ev| match ev.id().as_ref() {
+                "open" => show_window(app),
+                "quit" => app.exit(0),
+                _ => {}
+            })
+            .on_tray_icon_event(|tray, ev| {
+                if let TrayIconEvent::Click {
+                    button: MouseButton::Left,
+                    button_state: MouseButtonState::Up,
+                    ..
+                } = ev
+                {
+                    show_window(tray.app_handle());
+                }
+            });
+        if let Some(icon) = app.default_window_icon() {
+            tray = tray.icon(icon.clone());
+        }
+        tray.build(app)?;
+    }
+    Ok(())
+}
+
+fn on_window_event(window: &tauri::Window, event: &WindowEvent) {
+    let app = window.app_handle();
+    let Some(st) = app.try_state::<AppState>() else {
+        return;
+    };
+    match event {
+        WindowEvent::Moved(pos) if pos.x > -30_000 && pos.y > -30_000 => {
+            // a minimized Windows window reports about -32000: never remember that
+            if let Ok(mut s) = st.win.lock() {
+                s.x = Some(pos.x);
+                s.y = Some(pos.y);
+            }
+            persist(app, &st);
+        }
+        WindowEvent::CloseRequested { .. } => persist(app, &st),
+        _ => {}
+    }
+}
+
 fn main() {
     tauri::Builder::default()
         .manage(AppState {
             engine: Mutex::new(None),
+            win: Mutex::new(WindowSettings::default()),
             ping: Mutex::new(None),
+            geo: Mutex::new(CachedLookup::new(GeoDb::load_from_root(&root()))),
+            probes: Mutex::new(std::collections::HashMap::new()),
+            last_edit: Mutex::new(None),
         })
+        .setup(setup_window)
+        .on_window_event(on_window_event)
         .invoke_handler(tauri::generate_handler![
             get_snapshot,
             dry_run,
             apply,
             rollback,
-            diagnostics
+            diagnostics,
+            get_pool,
+            edit_preview,
+            edit_apply,
+            edit_undo,
+            probe_account,
+            get_window_state,
+            set_view_mode,
+            set_always_on_top_pref,
+            minimize_window,
+            close_window,
         ])
         .run(tauri::generate_context!())
         .expect("error while running IppLane app");

@@ -49,6 +49,8 @@ Kiểm tra: `netsh wfp show filters` rồi tìm `ipplane`.
 
 ## Giao diện (GUI)
 
+GeoIP offline, cờ quốc gia, đổi proxy từng tài khoản, thu gọn 14%: xem `docs/USER_GUIDE.md`. Mã thoát của `ipplane validate`: 0 sạch, 2 có tài khoản UNPROTECTED, 3 chỉ lệch quốc gia GeoIP.
+
 Hướng dẫn vận hành ngắn (nạp nhiều quốc gia, kiểm tra trước khi chạy, xử lý cách ly): `docs/USER_GUIDE.md`, cũng có trong GUI qua nút `?`.
 
 Bản phát hành có `ipplane-gui.exe` cạnh `ipplane.exe`. **Chạy bằng quyền Administrator** (cần để cài rule WFP). Đặt `policy.toml`, `presets.toml`, `docs/accounts.yaml` cạnh file exe, hoặc đặt biến `IPPLANE_ROOT` trỏ tới thư mục đó.

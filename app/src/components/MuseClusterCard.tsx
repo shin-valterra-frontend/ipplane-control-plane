@@ -1,10 +1,18 @@
 import { useState } from "react";
 import { ChevronDown, ChevronRight, Sparkles } from "lucide-react";
-import type { AccountDetail, FleetSnapshot } from "../api/types";
+import type { AccountDetail, FleetSnapshot, GeoDbStatus } from "../api/types";
 import { vi } from "../i18n/vi";
 import { AccountList } from "./AccountList";
 
-export function MuseClusterCard({ s, accounts }: { s: FleetSnapshot["muse"]; accounts: AccountDetail[] }) {
+interface Props {
+  s: FleetSnapshot["muse"];
+  accounts: AccountDetail[];
+  geoDb: GeoDbStatus;
+  onProbe(id: string): Promise<void> | void;
+  onEdit(a: AccountDetail): void;
+}
+
+export function MuseClusterCard({ s, accounts, geoDb, onProbe, onEdit }: Props) {
   const [open, setOpen] = useState(false);
   const pct = (s.healthy / s.total) * 100;
   return (
@@ -29,7 +37,7 @@ export function MuseClusterCard({ s, accounts }: { s: FleetSnapshot["muse"]; acc
           {s.batches.map((b) => <option key={b}>{b}</option>)}
         </select>
       </div>
-      {open && <AccountList label="Muse" accounts={accounts} />}
+      {open && <AccountList label="Muse" accounts={accounts} geoDb={geoDb} onProbe={onProbe} onEdit={onEdit} />}
     </section>
   );
 }

@@ -67,6 +67,29 @@ fn parse_opts(args: &[String]) -> Result<Opts, String> {
     Ok(o)
 }
 
+/// 2 = unprotected accounts, 3 = only country mismatches (a warning), 0 = clean.
+fn exit_code(issues: usize, geo_mismatches: usize) -> i32 {
+    if issues > 0 {
+        2
+    } else if geo_mismatches > 0 {
+        3
+    } else {
+        0
+    }
+}
+
+/// Print GeoIP findings (offline database next to `policy.toml`) and return the mismatch count.
+fn print_geo(root: &std::path::Path, plan: &FleetPlan) -> usize {
+    use ipplane_control_plane::geo::{check_plan, render_findings, GeoDb, GeoVerdict};
+    let db = GeoDb::load_from_root(root);
+    let findings = check_plan(plan, &db);
+    print!("{}", render_findings(db.status(), &findings));
+    findings
+        .iter()
+        .filter(|f| matches!(f.verdict, GeoVerdict::Mismatch { .. }))
+        .count()
+}
+
 fn load(o: &Opts) -> Result<(FleetConfig, FleetPlan), String> {
     let cfg = load_fleet_config(&o.root, &system_resolver)?;
     let plan = FleetPlan::build(&cfg).map_err(|e| e.to_string())?;
@@ -102,11 +125,13 @@ fn real_main(args: &[String]) -> i32 {
                     for (acc, msg) in &issues {
                         println!("UNPROTECTED {}: {msg}", acc.0);
                     }
-                    i32::from(!issues.is_empty()) * 2
+                    let mismatches = print_geo(&o.root, &plan);
+                    exit_code(issues.len(), mismatches)
                 }
                 "plan" => {
                     print!("{}", plan.render());
-                    i32::from(!issues.is_empty()) * 2
+                    let mismatches = print_geo(&o.root, &plan);
+                    exit_code(issues.len(), mismatches)
                 }
                 _ => {
                     if !issues.is_empty() && !o.allow_issues {
@@ -159,7 +184,14 @@ fn run_fleet<B: ipplane_control_plane::fleet::FleetBackend>(
             return 1;
         }
     };
-    println!("ipplane: running {n} account(s); commands: status, log, signal, check, quit");
+    // `reload-account <id>` re-reads the files under --root, so an edit saved by the GUI can be
+    // applied to one running account without a restart.
+    let root = o.root.clone();
+    fleet.set_reloader(Box::new(move || {
+        let cfg = load_fleet_config(&root, &system_resolver)?;
+        FleetPlan::build(&cfg).map_err(|e| e.to_string())
+    }));
+    println!("ipplane: running {n} account(s); commands: status, log, signal, check, reload-account, quit");
     let (tx, rx) = mpsc::channel();
     let headless = o.headless;
     std::thread::spawn(move || {
@@ -358,6 +390,14 @@ mod tests {
         assert_eq!(o.root, PathBuf::from("D:/cfg"));
         assert_eq!((o.ttl_ms, o.allow_issues, o.force), (9000, true, false));
         assert_eq!(o.journal, Some(PathBuf::from("j.wal")));
+    }
+
+    #[test]
+    fn exit_codes_distinguish_unprotected_from_country_mismatch() {
+        assert_eq!(exit_code(0, 0), 0);
+        assert_eq!(exit_code(1, 0), 2);
+        assert_eq!(exit_code(1, 5), 2, "unprotected wins");
+        assert_eq!(exit_code(0, 2), 3);
     }
 
     #[test]

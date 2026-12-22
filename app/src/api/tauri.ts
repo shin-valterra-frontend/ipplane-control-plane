@@ -1,5 +1,8 @@
 import { invoke } from "@tauri-apps/api/core";
-import type { DryRunResult, FleetApi, FleetSnapshot, PendingAction } from "./types";
+import type {
+  DryRunResult, EditPayload, EditPreview, FleetApi, FleetSnapshot, PendingAction, PoolEntry,
+  ProbeOutcome, ViewMode, WindowState,
+} from "./types";
 
 /** Thin bridge to the Rust commands in src-tauri. */
 export class TauriApi implements FleetApi {
@@ -8,4 +11,14 @@ export class TauriApi implements FleetApi {
   apply(action: PendingAction) { return invoke<void>("apply", { action }); }
   rollback(action: PendingAction) { return invoke<void>("rollback", { action }); }
   diagnostics() { return invoke<string>("diagnostics"); }
+  getWindowState() { return invoke<WindowState>("get_window_state"); }
+  setViewMode(mode: ViewMode) { return invoke<void>("set_view_mode", { mode }); }
+  setAlwaysOnTop(on: boolean) { return invoke<void>("set_always_on_top_pref", { on }); }
+  minimizeWindow() { return invoke<void>("minimize_window"); }
+  closeWindow() { return invoke<void>("close_window"); }
+  probeAccount(id: string) { return invoke<ProbeOutcome>("probe_account", { id }); }
+  getPool() { return invoke<PoolEntry[]>("get_pool"); }
+  editPreview(req: EditPayload) { return invoke<EditPreview>("edit_preview", { req }); }
+  editApply(req: EditPayload) { return invoke<{ id: string; reloaded: boolean }>("edit_apply", { req }); }
+  editUndo() { return invoke<{ id: string; reloaded: boolean }>("edit_undo"); }
 }

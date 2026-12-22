@@ -118,6 +118,9 @@ fn rs_tree_matches_f1() {
         "control-plane/src/coalesce.rs",
         // Step 3: fleet layer.
         "control-plane/src/fleet.rs",
+        "control-plane/src/accounts_edit.rs",
+        "control-plane/src/geo.rs",
+        "control-plane/src/geo_probe.rs",
         // Step 3: the `ipplane` app (command layer + binary).
         "control-plane/src/cli.rs",
         "control-plane/src/bin/ipplane.rs",
