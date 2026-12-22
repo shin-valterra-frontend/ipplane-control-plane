@@ -1,5 +1,5 @@
 import type {
-  AccountDetail, DotState, EditPayload, EditPreview, PoolEntry, PoolsView, ProbeOutcome, ViewMode, WindowState, DryRunResult, FleetApi, FleetSnapshot, PendingAction, RuleDiffLine,
+  AccountDetail, DotState, EditPayload, EditPreview, PoolEntry, PoolOptions, PoolPreview, PoolRequest, PoolsView, ProbeOutcome, ViewMode, WindowState, DryRunResult, FleetApi, FleetSnapshot, PendingAction, RuleDiffLine,
 } from "./types";
 
 const REGIONS = ["US", "UK", "CA", "SG", "KR", "JP"];
@@ -128,6 +128,23 @@ export class MockApi implements FleetApi {
   async getWindowState(): Promise<WindowState> { return { ...this.window }; }
   async setViewMode(mode: ViewMode): Promise<void> { this.windowCalls.push(`setViewMode:${mode}`); this.window.viewMode = mode; }
   async setAlwaysOnTop(on: boolean): Promise<void> { this.windowCalls.push(`setAlwaysOnTop:${on}`); this.window.alwaysOnTop = on; }
+  poolCalls: string[] = [];
+  async poolOptions(): Promise<PoolOptions> {
+    return { countries: ["CA", "GB", "JP", "KR", "SG", "US"], subdivisions: { US: ["US-CA", "US-NY"], CA: ["CA-ON"], SG: ["SG-01"] }, presets: ["us", "gb"] };
+  }
+  async poolPreview(req: PoolRequest): Promise<PoolPreview> {
+    this.poolCalls.push(`preview:${JSON.stringify(req)}`);
+    const bad = "poolId" in req && (req.proxies ?? []).some((p) => /\.example/.test(p.proxy) && !p.resolvedIp);
+    return {
+      file: "C:\\ProgramData\\IppLane\\docs\\accounts.yaml",
+      added: "poolId" in req ? [req.poolId] : ["us-ca-losangeles"], kept: [], totalAfter: 3, blocked: !!bad,
+      issues: bad ? [{ poolId: "poolId" in req ? req.poolId : "", severity: "block", message: "host là tên miền, thiếu resolved_ip hợp lệ" }] : [],
+    };
+  }
+  async poolApply(req: PoolRequest): Promise<{ backup: string }> {
+    this.poolCalls.push(`apply:${JSON.stringify(req)}`);
+    return { backup: "accounts.backups\\accounts-1.yaml" };
+  }
   async getPools(): Promise<PoolsView> {
     return {
       banner: "missing", pools: 2,

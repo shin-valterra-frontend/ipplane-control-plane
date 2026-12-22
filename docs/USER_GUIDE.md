@@ -70,3 +70,14 @@ accounts:
 - Dòng lệnh: `ipplane-diag.exe --wfp-cleanup --force`.
 - Rule nằm trong phiên WFP động: tiến trình thoát hoặc khởi động lại máy là rule tự mất.
 - Chạy không giao diện (Task Scheduler): `ipplane.exe run --root . --headless`.
+
+## Proxy là tên miền: `resolved_ip`, và pool địa lý (`geo_pools`)
+
+- **`resolved_ip`:** nếu `proxy_url` có host là tên miền, hãy khai IP của nó trong cùng entry (`resolved_ip: "198.51.100.7"`). IppLane **không tự resolve DNS ngầm**; thiếu cả hai thì tài khoản bị chặn (UNPROTECTED). Chỉ với `ipplane ... --resolve-dns` mới có tra cứu DNS (và có log).
+- **File khác:** `ipplane validate|plan|run --accounts-file <đường dẫn>`; trong GUI: hộp thoại `?` ▸ "File tài khoản". Mỗi lần nạp đều ghi `INFO accounts file: …`.
+- **`geo_pools`** (tuỳ chọn, file cũ vẫn chạy): Quốc gia (ISO alpha-2) ▸ bang/tỉnh (`US-CA`) ▸ thành phố ▸ ASN/CIDR ▸ danh sách proxy. Thêm bằng GUI (`?` ▸ "Thêm pool…") hoặc CLI:
+  - `ipplane pool list|validate` — xem cây và lỗi. **CHẶN:** URL sai, thiếu IP/resolved_ip, IP ngoài CIDR đã khai, mã ISO sai. **CẢNH BÁO (không chặn):** thiếu hoặc lệch GeoIP. `strict_geo = true` trong `policy.toml` biến cảnh báo thành chặn.
+  - `ipplane pool add --id us-ca-la --country US --subdivision US-CA --city "Los Angeles" --cidr 107.225.72.0/22 --proxy http://1.2.3.4:8080 [--yes]`
+  - `ipplane pool sync --preset presets/us.yaml [--yes]` — gộp preset; pool đã có được giữ nguyên, không bao giờ ghi đè. Không có `--yes` thì chỉ xem trước.
+  - Mỗi lần ghi đều backup vào `docs/accounts.backups/` và thêm một dòng vào `docs/audit.log` (chỉ tên pool, không có proxy/mật khẩu).
+- **GeoIP:** đặt `GeoLite2-Country.mmdb` (và tuỳ chọn `GeoLite2-City.mmdb`) cạnh `policy.toml`. Banner: `missing` / `loaded (Country)` / `loaded (Country+City)`.

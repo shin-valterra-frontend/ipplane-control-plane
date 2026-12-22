@@ -17,7 +17,7 @@ use std::path::PathBuf;
 use ipplane_control_plane::cli::{load_fleet_config_from, system_resolver};
 use ipplane_control_plane::fleet::{FleetConfig, FleetPlan};
 
-const USAGE: &str = "usage: ipplane <validate|plan|run|cleanup|pool list|pool validate> [--root DIR] [--ttl-ms N] [--journal FILE] [--allow-issues] [--force] [--headless] [--accounts-file FILE] [--resolve-dns]";
+const USAGE: &str = "usage: ipplane <validate|plan|run|cleanup|pool list|pool validate|pool add|pool sync> [--root DIR] [--ttl-ms N] [--journal FILE] [--allow-issues] [--force] [--headless] [--accounts-file FILE] [--resolve-dns] [pool add --id ID --country CC [--subdivision CC-XX] [--city C] [--asn N] [--cidr C].. [--proxy URL [--resolved-ip IP]].. | pool sync --preset FILE] [--yes]";
 
 #[derive(Debug, PartialEq, Eq)]
 struct Opts {
@@ -31,6 +31,20 @@ struct Opts {
     accounts_file: Option<PathBuf>,
     resolve_dns: bool,
     sub: Option<String>,
+    pool: PoolArgs,
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+struct PoolArgs {
+    id: Option<String>,
+    country: Option<String>,
+    subdivision: Option<String>,
+    city: Option<String>,
+    asn: Option<u32>,
+    cidrs: Vec<String>,
+    proxies: Vec<(String, Option<String>)>,
+    preset: Option<PathBuf>,
+    yes: bool,
 }
 
 fn parse_opts(args: &[String]) -> Result<Opts, String> {
@@ -41,7 +55,7 @@ fn parse_opts(args: &[String]) -> Result<Opts, String> {
     }
     let sub = if cmd == "pool" {
         match it.next().map(String::as_str) {
-            Some(s @ ("list" | "validate")) => Some(s.to_owned()),
+            Some(s @ ("list" | "validate" | "add" | "sync")) => Some(s.to_owned()),
             _ => return Err(USAGE.to_owned()),
         }
     } else {
@@ -58,6 +72,7 @@ fn parse_opts(args: &[String]) -> Result<Opts, String> {
         accounts_file: None,
         resolve_dns: false,
         sub,
+        pool: PoolArgs::default(),
     };
     while let Some(a) = it.next() {
         match a.as_str() {
@@ -81,6 +96,41 @@ fn parse_opts(args: &[String]) -> Result<Opts, String> {
                 ));
             }
             "--resolve-dns" => o.resolve_dns = true,
+            "--yes" => o.pool.yes = true,
+            "--id" => o.pool.id = Some(it.next().ok_or("--id needs a value")?.clone()),
+            "--country" => {
+                o.pool.country = Some(it.next().ok_or("--country needs a value")?.clone())
+            }
+            "--subdivision" => {
+                o.pool.subdivision = Some(it.next().ok_or("--subdivision needs a value")?.clone())
+            }
+            "--city" => o.pool.city = Some(it.next().ok_or("--city needs a value")?.clone()),
+            "--asn" => {
+                o.pool.asn = Some(
+                    it.next()
+                        .and_then(|v| v.parse().ok())
+                        .ok_or("--asn needs a number")?,
+                );
+            }
+            "--cidr" => o
+                .pool
+                .cidrs
+                .push(it.next().ok_or("--cidr needs a value")?.clone()),
+            "--proxy" => o
+                .pool
+                .proxies
+                .push((it.next().ok_or("--proxy needs a URL")?.clone(), None)),
+            "--resolved-ip" => {
+                let ip = it.next().ok_or("--resolved-ip needs an IP")?.clone();
+                o.pool
+                    .proxies
+                    .last_mut()
+                    .ok_or("--resolved-ip must follow a --proxy")?
+                    .1 = Some(ip);
+            }
+            "--preset" => {
+                o.pool.preset = Some(PathBuf::from(it.next().ok_or("--preset needs a file")?))
+            }
             other => return Err(format!("unknown option `{other}`; {USAGE}")),
         }
     }
@@ -138,6 +188,9 @@ fn resolver_for(on: bool) -> impl Fn(&str, u16) -> Option<std::net::IpAddr> {
 /// Exit 2 = blocking problem (or any finding under `strict_geo`), 3 = warnings only, 0 = clean.
 fn pool_cmd(o: &Opts) -> i32 {
     use ipplane_control_plane::pools;
+    if matches!(o.sub.as_deref(), Some("add" | "sync")) {
+        return pool_edit_cmd(o);
+    }
     let (pools_v, issues, banner) = match pools::check(&o.root, o.accounts_file.as_deref()) {
         Ok(v) => v,
         Err(e) => {
@@ -151,6 +204,118 @@ fn pool_cmd(o: &Opts) -> i32 {
     println!("INFO pools file: {} pool(s)", pools_v.len());
     print!("{}", pools::render_report(&pools_v, &issues, banner));
     pool_exit(&issues, strict, banner)
+}
+
+/// `ipplane pool add|sync`: preview, then write with `--yes` (backup + audit line).
+fn pool_edit_cmd(o: &Opts) -> i32 {
+    use ipplane_control_plane::pools_edit::{apply, plan_merge};
+    use ipplane_domain::geo_pools::{parse_pools, GeoPool, PoolProxy, Severity};
+    let file = o
+        .accounts_file
+        .clone()
+        .unwrap_or_else(|| o.root.join("docs/accounts.yaml"));
+    let text = match std::fs::read_to_string(&file) {
+        Ok(t) => t.trim_start_matches('\u{feff}').to_owned(),
+        Err(e) => {
+            eprintln!("ipplane: {}: {e}", file.display());
+            return 1;
+        }
+    };
+    println!("INFO accounts file: {}", file.display());
+    let add = o.sub.as_deref() == Some("add");
+    let incoming: Vec<GeoPool> = if add {
+        let a = &o.pool;
+        let (Some(id), Some(country)) = (&a.id, &a.country) else {
+            eprintln!("ipplane: pool add needs --id and --country");
+            return 1;
+        };
+        vec![GeoPool {
+            pool_id: id.clone(),
+            country: country.clone(),
+            subdivision: a.subdivision.clone(),
+            city: a.city.clone(),
+            asn: a.asn,
+            cidrs: a.cidrs.clone(),
+            proxies: a
+                .proxies
+                .iter()
+                .map(|(p, r)| PoolProxy {
+                    proxy: p.clone(),
+                    resolved_ip: r.clone(),
+                })
+                .collect(),
+        }]
+    } else {
+        let Some(f) = &o.pool.preset else {
+            eprintln!("ipplane: pool sync needs --preset FILE");
+            return 1;
+        };
+        match std::fs::read_to_string(f)
+            .map_err(|e| e.to_string())
+            .and_then(|t| parse_pools(&t))
+        {
+            Ok(v) => v,
+            Err(e) => {
+                eprintln!("ipplane: preset {}: {e}", f.display());
+                return 1;
+            }
+        }
+    };
+    let plan = match plan_merge(&text, &incoming) {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("ipplane: {e}");
+            return 1;
+        }
+    };
+    for p in &plan.added {
+        println!(
+            "+ {} ({} {} {}; {} proxy)",
+            p.pool_id,
+            p.country,
+            p.subdivision.as_deref().unwrap_or("-"),
+            p.city.as_deref().unwrap_or("-"),
+            p.proxies.len()
+        );
+    }
+    for k in &plan.kept {
+        println!("= {k} (đã có, giữ nguyên, không ghi đè)");
+    }
+    for i in &plan.issues {
+        let tag = if i.severity == Severity::Block {
+            "BLOCK"
+        } else {
+            "WARN "
+        };
+        println!("{tag} {}: {}", i.pool_id, i.message);
+    }
+    println!("Sau khi gộp: {} pool", plan.total_after);
+    if add && !plan.kept.is_empty() {
+        eprintln!("ipplane: pool_id đã tồn tại; dùng id khác");
+        return 2;
+    }
+    if plan.blocked() {
+        eprintln!("ipplane: có lỗi CHẶN; không ghi");
+        return 2;
+    }
+    if !o.pool.yes {
+        println!("DRY-RUN: chưa ghi gì. Thêm --yes để ghi (có backup + audit.log).");
+        return 0;
+    }
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(0));
+    let action = if add { "pool.add" } else { "pool.sync" };
+    match apply(&o.root, &file, action, &plan, now) {
+        Ok(b) => {
+            println!("Đã ghi. Backup: {} · audit: docs/audit.log", b.display());
+            0
+        }
+        Err(e) => {
+            eprintln!("ipplane: {e}");
+            1
+        }
+    }
 }
 
 /// The pool report appended to `validate` / `plan`; silent when no `geo_pools` are declared.

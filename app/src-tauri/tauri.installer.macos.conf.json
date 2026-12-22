@@ -11,6 +11,12 @@
       "../../presets.toml": "defaults/presets.toml",
       "../../docs/accounts.yaml": "defaults/docs/accounts.yaml",
       "../../docs/proxy-pool.example.yaml": "defaults/docs/proxy-pool.example.yaml",
+      "../../presets/us.yaml": "defaults/presets/us.yaml",
+      "../../presets/ca.yaml": "defaults/presets/ca.yaml",
+      "../../presets/gb.yaml": "defaults/presets/gb.yaml",
+      "../../presets/jp.yaml": "defaults/presets/jp.yaml",
+      "../../presets/kr.yaml": "defaults/presets/kr.yaml",
+      "../../presets/sg.yaml": "defaults/presets/sg.yaml",
       "../../docs/USER_GUIDE.md": "docs/USER_GUIDE.md",
       "../../docs/RUNBOOK.md": "docs/RUNBOOK.md",
       "../../docs/RUNBOOK-macos.md": "docs/RUNBOOK-macos.md"

@@ -80,6 +80,12 @@ pub fn is_country(code: &str) -> bool {
     code.len() == 2 && COUNTRIES.split(' ').any(|c| c == code)
 }
 
+/// Every ISO 3166-1 alpha-2 code, for a country dropdown.
+#[must_use]
+pub fn countries() -> Vec<&'static str> {
+    COUNTRIES.split(' ').collect()
+}
+
 /// ISO 3166-2 subdivision suffixes known offline for the countries the fleet uses.
 /// `None` means "no table for this country" (any well-formed code is accepted with a warning).
 #[must_use]

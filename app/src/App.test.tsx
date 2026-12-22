@@ -27,6 +27,26 @@ describe("App", () => {
     expect(screen.getByText(/CẢNH BÁO \(không chặn\) \(1\)/)).toBeTruthy();
   });
 
+  it("pool form previews first, blocks a hostname without resolved_ip, and writes only when clean", async () => {
+    const { api } = await open();
+    fireEvent.click(screen.getByRole("button", { name: "Hướng dẫn sử dụng" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Thêm pool…" }));
+    fireEvent.change(await screen.findByLabelText("pool_id"), { target: { value: "us-ca-la" } });
+    fireEvent.change(screen.getByLabelText("Quốc gia"), { target: { value: "US" } });
+    const subSel = screen.getByLabelText("Bang/tỉnh") as HTMLSelectElement;
+    expect([...subSel.options].map((o) => o.value)).toContain("US-CA");
+    fireEvent.change(screen.getByLabelText("Danh sách proxy"), { target: { value: "http://h.example:8080" } });
+    fireEvent.click(screen.getByRole("button", { name: "Xem trước thay đổi" }));
+    const region = await screen.findByRole("region", { name: "Xem trước pool" });
+    expect(region.textContent).toMatch(/CHẶN us-ca-la/);
+    expect((screen.getByRole("button", { name: "Ghi vào accounts.yaml" }) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.change(screen.getByLabelText("Danh sách proxy"), { target: { value: "http://h.example:8080 198.51.100.7" } });
+    fireEvent.click(screen.getByRole("button", { name: "Xem trước thay đổi" }));
+    await vi_waitFor(() => expect((screen.getByRole("button", { name: "Ghi vào accounts.yaml" }) as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(screen.getByRole("button", { name: "Ghi vào accounts.yaml" }));
+    await vi_waitFor(() => expect(api.poolCalls.some((c) => c.startsWith("apply:"))).toBe(true));
+  });
+
   it("title bar shows one TAILSCALE v6 pill with the prefix in its tooltip, and the WFP block states it", async () => {
     await open();
     const pill = screen.getByRole("button", { name: /TAILSCALE v6/ });

@@ -167,6 +167,29 @@ export interface PoolsView {
   issues: { poolId: string; severity: "block" | "warn"; message: string }[];
 }
 
+export interface PoolOptions {
+  countries: string[];
+  /** Subdivisions known offline, by country (a country without an entry is typed by hand). */
+  subdivisions: Record<string, string[]>;
+  presets: string[];
+}
+
+export type PoolRequest =
+  | { preset: string }
+  | {
+      poolId: string; country: string; subdivision?: string; city?: string; asn?: number;
+      cidrs?: string[]; proxies?: { proxy: string; resolvedIp?: string }[];
+    };
+
+export interface PoolPreview {
+  file: string;
+  added: string[];
+  kept: string[];
+  totalAfter: number;
+  blocked: boolean;
+  issues: { poolId: string; severity: "block" | "warn"; message: string }[];
+}
+
 /** What the UI needs from a backend. `MockApi` and `TauriApi` implement it. */
 export interface FleetApi {
   getSnapshot(): Promise<FleetSnapshot>;
@@ -186,6 +209,11 @@ export interface FleetApi {
   /** Full mode: resize the window to hug its content (backend clamps the height). */
   fitHeight(height: number): Promise<void>;
   getPools(): Promise<PoolsView>;
+  poolOptions(): Promise<PoolOptions>;
+  /** Dry-run of adding a pool or syncing a preset: nothing is written. */
+  poolPreview(req: PoolRequest): Promise<PoolPreview>;
+  /** Writes it (backup + audit line); refused when the preview is blocked. */
+  poolApply(req: PoolRequest): Promise<{ backup: string }>;
   minimizeWindow(): Promise<void>;
   closeWindow(): Promise<void>;
   /** Ask the endpoint which country the proxy really exits from, through that proxy only. */

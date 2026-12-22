@@ -1,14 +1,15 @@
 import { useEffect, useState } from "react";
 import type { FleetApi, PoolsView } from "../api/types";
 import { vi } from "../i18n/vi";
+import { PoolForm } from "./PoolForm";
 
 /** Geo hierarchy (country > subdivision > city), GeoIP database banner, and BLOCK vs WARN findings. */
 export function GeoPoolsPanel({ api }: { api: FleetApi }) {
   const [v, setV] = useState<PoolsView | null>(null);
   const [err, setErr] = useState<string | null>(null);
-  useEffect(() => {
-    api.getPools().then(setV).catch((e) => setErr(String(e)));
-  }, [api]);
+  const [form, setForm] = useState(false);
+  const reload = () => { api.getPools().then(setV).catch((e) => setErr(String(e))); };
+  useEffect(reload, [api]);
   if (err) return <div role="alert" style={{ fontSize: 12, color: "var(--danger)" }}>{err}</div>;
   if (!v) return null;
   const blocks = v.issues.filter((i) => i.severity === "block");
@@ -42,6 +43,8 @@ export function GeoPoolsPanel({ api }: { api: FleetApi }) {
           ))}
         </ul>
       )}
+      <button className="btn" style={{ marginTop: 6 }} onClick={() => setForm((x) => !x)}>{vi.poolOpenForm}</button>
+      {form && <PoolForm api={api} onDone={reload} />}
       {blocks.length > 0 && (
         <div role="alert" style={{ marginTop: 6 }}>
           <div className="label" style={{ color: "var(--danger)" }}>{vi.poolBlocks} ({blocks.length})</div>

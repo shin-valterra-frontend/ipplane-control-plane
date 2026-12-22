@@ -13,4 +13,5 @@ pub mod intent;
 pub mod policy;
 pub mod policy_loader;
 pub mod pools;
+pub mod pools_edit;
 pub mod reconciler;

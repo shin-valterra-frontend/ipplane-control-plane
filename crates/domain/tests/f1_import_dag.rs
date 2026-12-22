@@ -122,6 +122,7 @@ fn rs_tree_matches_f1() {
         "control-plane/src/geo.rs",
         "control-plane/src/geo_probe.rs",
         "control-plane/src/pools.rs",
+        "control-plane/src/pools_edit.rs",
         // Step 3: the `ipplane` app (command layer + binary).
         "control-plane/src/cli.rs",
         "control-plane/src/bin/ipplane.rs",

@@ -547,6 +547,19 @@ mod tests {
     }
 
     #[test]
+    fn a_geo_pools_section_with_the_same_id_text_is_never_edited() {
+        let text = format!("{FLOW}geo_pools:\n  - {{pool_id: ig_1, country: US, proxies: [{{proxy: \"http://203.0.113.9:1\"}}]}}\n");
+        let new = apply_edit(
+            &text,
+            &req("ig_1", Some("socks5://198.51.100.7:2080"), None),
+        )
+        .unwrap();
+        assert!(new.contains("pool_id: ig_1, country: US"));
+        assert!(new.contains("203.0.113.9:1"));
+        assert!(new.contains("198.51.100.7:2080"));
+    }
+
+    #[test]
     fn flow_style_edit_changes_only_that_account_and_keeps_comments() {
         let new = apply_edit(
             FLOW,

@@ -825,6 +825,140 @@ fn get_pools() -> Result<Value, String> {
     Ok(json!({ "banner": banner, "pools": pools.len(), "tree": t, "issues": iss }))
 }
 
+/// Dropdown data: every country, and the subdivisions known offline per country.
+#[tauri::command]
+fn pool_options() -> Value {
+    use ipplane_domain::geo_pools::{countries, subdivisions};
+    let subs: serde_json::Map<String, Value> = countries()
+        .into_iter()
+        .filter_map(|c| subdivisions(c).map(|s| (c.to_owned(), json!(s))))
+        .collect();
+    let presets: Vec<String> = std::fs::read_dir(root().join("presets"))
+        .map(|d| {
+            let mut v: Vec<String> = d
+                .filter_map(|e| e.ok())
+                .filter_map(|e| {
+                    let p = e.path();
+                    (p.extension().is_some_and(|x| x == "yaml"))
+                        .then(|| p.file_stem()?.to_str().map(str::to_owned))
+                        .flatten()
+                })
+                .collect();
+            v.sort();
+            v
+        })
+        .unwrap_or_default();
+    json!({ "countries": countries(), "subdivisions": subs, "presets": presets })
+}
+
+fn pool_incoming(req: &Value) -> Result<Vec<ipplane_domain::geo_pools::GeoPool>, String> {
+    use ipplane_domain::geo_pools::{parse_pools, GeoPool, PoolProxy};
+    let s = |k: &str| {
+        req[k]
+            .as_str()
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .map(str::to_owned)
+    };
+    if let Some(name) = s("preset") {
+        if !name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+        {
+            return Err("tên preset không hợp lệ".into());
+        }
+        let f = root().join("presets").join(format!("{name}.yaml"));
+        let t = std::fs::read_to_string(&f).map_err(|e| format!("{}: {e}", f.display()))?;
+        return parse_pools(&t);
+    }
+    Ok(vec![GeoPool {
+        pool_id: s("poolId").ok_or("thiếu pool_id")?,
+        country: s("country").ok_or("thiếu country")?,
+        subdivision: s("subdivision"),
+        city: s("city"),
+        asn: req["asn"].as_u64().and_then(|n| u32::try_from(n).ok()),
+        cidrs: req["cidrs"]
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .filter_map(|c| c.as_str().map(str::to_owned))
+                    .collect()
+            })
+            .unwrap_or_default(),
+        proxies: req["proxies"]
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .filter_map(|p| {
+                        Some(PoolProxy {
+                            proxy: p["proxy"].as_str()?.trim().to_owned(),
+                            resolved_ip: p["resolvedIp"]
+                                .as_str()
+                                .map(str::trim)
+                                .filter(|v| !v.is_empty())
+                                .map(str::to_owned),
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default(),
+    }])
+}
+
+fn pool_plan(
+    req: &Value,
+) -> Result<(PathBuf, ipplane_control_plane::pools_edit::PoolPlan), String> {
+    let file = accounts_file().unwrap_or_else(|| root().join("docs/accounts.yaml"));
+    let text = std::fs::read_to_string(&file).map_err(|e| format!("{}: {e}", file.display()))?;
+    let plan = ipplane_control_plane::pools_edit::plan_merge(
+        text.trim_start_matches('\u{feff}'),
+        &pool_incoming(req)?,
+    )?;
+    Ok((file, plan))
+}
+
+fn pool_plan_json(
+    file: &std::path::Path,
+    p: &ipplane_control_plane::pools_edit::PoolPlan,
+) -> Value {
+    use ipplane_domain::geo_pools::Severity;
+    json!({
+        "file": file.display().to_string(),
+        "added": p.added.iter().map(|a| a.pool_id.clone()).collect::<Vec<_>>(),
+        "kept": p.kept,
+        "totalAfter": p.total_after,
+        "blocked": p.blocked(),
+        "issues": p.issues.iter().map(|i| json!({
+            "poolId": i.pool_id,
+            "severity": if i.severity == Severity::Block { "block" } else { "warn" },
+            "message": i.message,
+        })).collect::<Vec<_>>(),
+    })
+}
+
+/// Preview an add / preset sync: nothing is written.
+#[tauri::command]
+fn pool_preview(req: Value) -> Result<Value, String> {
+    let (file, plan) = pool_plan(&req)?;
+    Ok(pool_plan_json(&file, &plan))
+}
+
+/// Write an add / preset sync (backup + audit line); refused when the preview is blocked.
+#[tauri::command]
+fn pool_apply(req: Value) -> Result<Value, String> {
+    let (file, plan) = pool_plan(&req)?;
+    let action = if req["preset"].is_string() {
+        "pool.sync"
+    } else {
+        "pool.add"
+    };
+    if action == "pool.add" && !plan.kept.is_empty() {
+        return Err("pool_id đã tồn tại; dùng id khác".into());
+    }
+    let backup = ipplane_control_plane::pools_edit::apply(&root(), &file, action, &plan, now_ms())?;
+    Ok(json!({ "backup": backup.display().to_string() }))
+}
+
 /// Full mode only: resize the window to hug its content (compact mode keeps its fixed size).
 #[tauri::command]
 fn fit_height(
@@ -961,6 +1095,9 @@ fn main() {
             set_accounts_file,
             fit_height,
             get_pools,
+            pool_options,
+            pool_preview,
+            pool_apply,
         ])
         .run(tauri::generate_context!())
         .expect("error while running IppLane app");

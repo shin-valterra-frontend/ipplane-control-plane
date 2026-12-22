@@ -15,6 +15,7 @@ mkdir -p "$DIR/docs"
 cp target/release/ipplane target/release/ipplane-diag "$DIR/"
 cp policy.toml presets.toml "$DIR/"
 cp docs/accounts.yaml "$DIR/docs/accounts.yaml"
+mkdir -p "$DIR/presets" && cp presets/*.yaml "$DIR/presets/"
 cp docs/RUNBOOK.md docs/RUNBOOK-macos.md docs/wfp-safety.md docs/USER_GUIDE.md docs/proxy-pool.example.yaml "$DIR/docs/"
 echo "$VERSION" > "$DIR/VERSION"
 
