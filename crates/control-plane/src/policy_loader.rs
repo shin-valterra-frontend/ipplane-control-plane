@@ -25,8 +25,8 @@ pub enum PolicyLoadError {
 /// [`PolicyLoadError::Parse`] for malformed TOML or unknown/missing keys;
 /// [`PolicyLoadError::Invalid`] for out-of-range values, malformed or `/0` CIDRs, or duplicates.
 pub fn parse_policy(text: &str) -> Result<Policy, PolicyLoadError> {
-    let mut policy: Policy =
-        toml::from_str(text).map_err(|e| PolicyLoadError::Parse(e.to_string()))?;
+    let mut policy: Policy = toml::from_str(text.trim_start_matches('\u{feff}'))
+        .map_err(|e| PolicyLoadError::Parse(e.to_string()))?;
     policy
         .validate()
         .map_err(|e| PolicyLoadError::Invalid(e.to_string()))?;
@@ -64,8 +64,8 @@ pub fn load_policy(path: &Path) -> Result<Policy, PolicyLoadError> {
 /// [`PolicyLoadError::Parse`] for malformed TOML or unknown keys; [`PolicyLoadError::Invalid`] for
 /// unknown profiles, bad selectors or out-of-range values.
 pub fn parse_presets(text: &str) -> Result<Presets, PolicyLoadError> {
-    let presets: Presets =
-        toml::from_str(text).map_err(|e| PolicyLoadError::Parse(e.to_string()))?;
+    let presets: Presets = toml::from_str(text.trim_start_matches('\u{feff}'))
+        .map_err(|e| PolicyLoadError::Parse(e.to_string()))?;
     presets
         .validate()
         .map_err(|e| PolicyLoadError::Invalid(e.to_string()))?;
@@ -84,6 +84,13 @@ pub fn load_presets(path: &Path) -> Result<Presets, PolicyLoadError> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn utf8_bom_is_ignored_in_policy_and_presets() {
+        let bom = |t: &str| format!("\u{feff}{t}");
+        assert!(parse_policy(&bom(include_str!("../../../policy.toml"))).is_ok());
+        assert!(parse_presets(&bom(include_str!("../../../presets.toml"))).is_ok());
+    }
+
     use super::*;
 
     const FILE: &str = include_str!("../../../policy.toml");

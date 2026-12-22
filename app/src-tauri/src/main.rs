@@ -7,19 +7,43 @@
 
 mod engine;
 mod mapping;
+mod probe;
 
 use std::path::PathBuf;
 use std::sync::Mutex;
 
 use ipplane_control_plane::cli::{load_fleet_config, system_resolver};
-use ipplane_control_plane::fleet::FleetPlan;
+use ipplane_control_plane::fleet::{proxy_endpoint, FleetPlan};
 use serde_json::{json, Value};
 
 use engine::Engine;
-use mapping::{to_ui, Group, Inputs};
+use mapping::{to_ui, AccountRow, Group, Inputs};
 
 struct AppState {
     engine: Mutex<Option<Engine>>,
+    /// Last proxy latency probe: when, and the median in ms.
+    ping: Mutex<Option<(std::time::Instant, Option<u32>)>>,
+}
+
+/// Probe proxy endpoints at most every 30 s (each probe is one TCP connect per proxy).
+fn ping_ms(st: &AppState, rows: &[AccountRow]) -> Option<u32> {
+    let mut g = st.ping.lock().ok()?;
+    if let Some((t, v)) = *g {
+        if t.elapsed() < std::time::Duration::from_secs(30) {
+            return v;
+        }
+    }
+    let targets: Vec<std::net::SocketAddr> = rows
+        .iter()
+        .filter_map(|r| {
+            let ip: std::net::IpAddr = r.ip.as_ref()?.parse().ok()?;
+            let port: u16 = r.endpoint.rsplit_once(':')?.1.parse().ok()?;
+            Some(std::net::SocketAddr::new(ip, port))
+        })
+        .collect();
+    let v = probe::median_connect_ms(&targets, std::time::Duration::from_millis(800));
+    *g = Some((std::time::Instant::now(), v));
+    v
 }
 
 fn exe_dir() -> PathBuf {
@@ -64,12 +88,38 @@ fn plan_groups(p: &FleetPlan) -> Vec<Group> {
     map.into_values().collect()
 }
 
-fn snapshot_json(eng: &mut Option<Engine>) -> Result<Value, String> {
+fn plan_rows(p: &FleetPlan) -> Vec<AccountRow> {
+    p.entries
+        .iter()
+        .map(|e| AccountRow {
+            id: e.id.0.clone(),
+            group: e
+                .account
+                .group
+                .clone()
+                .unwrap_or_else(|| "ungrouped".into()),
+            region: e.account.region.code().to_owned(),
+            endpoint: proxy_endpoint(&e.account.proxy_url),
+            ip: e.lane.as_ref().map(|l| l.ip.to_string()),
+            state: "Stopped".into(),
+            blocked: false,
+            locked: e.locked,
+        })
+        .collect()
+}
+
+fn snapshot_json(st: &AppState) -> Result<Value, String> {
     let p = plan()?;
     let rules_total =
         u32::try_from(p.entries.iter().filter(|e| e.lane.is_some()).count()).unwrap_or(0);
-    if let Some(e) = eng.as_mut() {
-        let v: Value = serde_json::from_str(&e.call("snapshot")?).map_err(|e| e.to_string())?;
+    let live: Option<Value> = {
+        let mut g = st.engine.lock().map_err(|e| e.to_string())?;
+        match g.as_mut() {
+            Some(e) => Some(serde_json::from_str(&e.call("snapshot")?).map_err(|e| e.to_string())?),
+            None => None,
+        }
+    };
+    if let Some(v) = live {
         let groups: Vec<Group> = v["groups"]
             .as_array()
             .map(|a| {
@@ -82,7 +132,27 @@ fn snapshot_json(eng: &mut Option<Engine>) -> Result<Value, String> {
                     .collect()
             })
             .unwrap_or_default();
+        let rows: Vec<AccountRow> = v["accounts"]
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .map(|x| AccountRow {
+                        id: x["id"].as_str().unwrap_or("?").to_owned(),
+                        group: x["group"].as_str().unwrap_or("ungrouped").to_owned(),
+                        region: x["region"].as_str().unwrap_or("?").to_owned(),
+                        endpoint: x["endpoint"].as_str().unwrap_or("?").to_owned(),
+                        ip: x["ip"].as_str().map(str::to_owned),
+                        state: x["state"].as_str().unwrap_or("?").to_owned(),
+                        blocked: x["blocked"].as_bool().unwrap_or(false),
+                        locked: x["locked"].as_bool().unwrap_or(false),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let ping = ping_ms(st, &rows);
         return Ok(to_ui(&Inputs {
+            accounts: &rows,
+            ping_ms: ping,
             running: true,
             armed: v["armed"].as_bool().unwrap_or(false),
             paused: v["paused"].as_bool().unwrap_or(false),
@@ -90,7 +160,11 @@ fn snapshot_json(eng: &mut Option<Engine>) -> Result<Value, String> {
             rules_total,
         }));
     }
+    let rows = plan_rows(&p);
+    let ping = ping_ms(st, &rows);
     Ok(to_ui(&Inputs {
+        accounts: &rows,
+        ping_ms: ping,
         running: false,
         armed: false,
         paused: false,
@@ -101,8 +175,7 @@ fn snapshot_json(eng: &mut Option<Engine>) -> Result<Value, String> {
 
 #[tauri::command]
 fn get_snapshot(st: tauri::State<AppState>) -> Result<Value, String> {
-    let mut g = st.engine.lock().map_err(|e| e.to_string())?;
-    snapshot_json(&mut g)
+    snapshot_json(&st)
 }
 
 #[tauri::command]
@@ -160,8 +233,36 @@ fn apply(st: tauri::State<AppState>, action: Value) -> Result<(), String> {
         }
         "syncPreset" => {
             plan()?; // refuse when the plan has fatal errors
+                     // Dead accounts must stay dead across the restart, or their lanes would reopen.
+            let dead: Vec<String> = {
+                let mut g = st.engine.lock().map_err(|e| e.to_string())?;
+                match g.as_mut() {
+                    Some(e) => {
+                        let v: Value = serde_json::from_str(&e.call("snapshot")?)
+                            .map_err(|e| e.to_string())?;
+                        v["dead"]
+                            .as_array()
+                            .map(|a| {
+                                a.iter()
+                                    .filter_map(|d| d["id"].as_str().map(str::to_owned))
+                                    .collect()
+                            })
+                            .unwrap_or_default()
+                    }
+                    None => Vec::new(),
+                }
+            };
             stop(&st)?;
-            start(&st)
+            start(&st)?;
+            if !dead.is_empty() {
+                let mut g = st.engine.lock().map_err(|e| e.to_string())?;
+                if let Some(e) = g.as_mut() {
+                    for id in dead {
+                        let _ = e.call(&format!("signal {id} netfail")); // unknown ids (removed from config) are ignored
+                    }
+                }
+            }
+            Ok(())
         }
         "retryQuarantine" => {
             let net = action["network"].as_str().unwrap_or("");
@@ -224,6 +325,7 @@ fn main() {
     tauri::Builder::default()
         .manage(AppState {
             engine: Mutex::new(None),
+            ping: Mutex::new(None),
         })
         .invoke_handler(tauri::generate_handler![
             get_snapshot,

@@ -15,6 +15,21 @@ pub enum Region {
     Kr,
 }
 
+impl Region {
+    /// Two-letter code shown to operators.
+    #[must_use]
+    pub fn code(&self) -> &'static str {
+        match self {
+            Region::Uk => "UK",
+            Region::Us => "US",
+            Region::Ca => "CA",
+            Region::Sg => "SG",
+            Region::Jp => "JP",
+            Region::Kr => "KR",
+        }
+    }
+}
+
 /// Stable account identifier.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct AccountId(pub String);
@@ -48,7 +63,7 @@ struct AccountsFile {
 /// Returns [`DomainError::Parse`] when the YAML is malformed, a field is missing,
 /// or a region is unknown.
 pub fn parse_accounts(yaml: &str) -> Result<Vec<Account>, DomainError> {
-    serde_yaml::from_str::<AccountsFile>(yaml)
+    serde_yaml::from_str::<AccountsFile>(yaml.trim_start_matches('\u{feff}'))
         .map(|f| f.accounts)
         .map_err(|e| DomainError::Parse(e.to_string()))
 }
@@ -67,6 +82,18 @@ mod tests {
     use super::*;
 
     const DOCS: &str = include_str!("../../../docs/accounts.yaml");
+
+    #[test]
+    fn powershell_style_bom_and_crlf_file_parses() {
+        let y = "\u{feff}accounts:\r\n  - {id: a, region: Us, locked_region: false, asn: 1, proxy_url: \"socks5://203.0.113.1:1\", group: ig}\r\n  - {id: b, region: Uk, locked_region: true, asn: 5089, proxy_url: \"socks5://203.0.113.2:1\"}\r\n";
+        assert_eq!(parse_accounts(y).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn utf8_bom_is_ignored() {
+        let y = "\u{feff}accounts:\n  - {id: a, region: Us, locked_region: false, asn: 1, proxy_url: \"socks5://203.0.113.1:1\"}\n";
+        assert_eq!(parse_accounts(y).unwrap().len(), 1);
+    }
 
     #[test]
     fn group_is_optional_and_parsed() {

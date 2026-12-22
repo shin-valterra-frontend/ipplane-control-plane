@@ -95,6 +95,27 @@ mod smoke {
     }
 
     #[test]
+    fn replace_recovers_after_an_external_cleanup_removed_the_sublayer() {
+        if !enabled() {
+            return;
+        }
+        let _g = SERIAL
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let engine = WfpEngine::open_dynamic().unwrap();
+        let specs = filter_specs(&bypass());
+        engine.replace(&specs).unwrap();
+        // `ipplane cleanup --force` from another process deletes filters and sublayer
+        let other = WfpEngine::open_static().unwrap();
+        assert_eq!(other.remove_all_ipplane().unwrap(), specs.len());
+        // the running engine's next swap must still work instead of SUBLAYER_NOT_FOUND
+        engine
+            .replace(&specs)
+            .expect("replace after external cleanup");
+        assert_eq!(engine.list_ipplane_filters().unwrap().len(), specs.len());
+    }
+
+    #[test]
     fn static_session_cannot_install() {
         if !enabled() {
             return;

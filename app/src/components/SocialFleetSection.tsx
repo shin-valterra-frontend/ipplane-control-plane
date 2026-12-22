@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { ChevronDown, ChevronUp } from "lucide-react";
-import type { FleetSnapshot, SocialId } from "../api/types";
+import type { AccountDetail, FleetSnapshot, SocialId } from "../api/types";
 import { vi } from "../i18n/vi";
 import { DotMatrix } from "./DotMatrix";
 import { SocialAccountRow } from "./SocialAccountRow";
@@ -8,13 +8,15 @@ import { SparklinePair } from "./SparklinePair";
 
 interface Props {
   s: FleetSnapshot["social"];
+  accounts: AccountDetail[];
   onSync(): void;
   onDryRun(): void;
   onRetry(n: SocialId): void;
 }
 
-export function SocialFleetSection({ s, onSync, onDryRun, onRetry }: Props) {
+export function SocialFleetSection({ s, accounts, onSync, onDryRun, onRetry }: Props) {
   const [open, setOpen] = useState(true);
+  const [expanded, setExpanded] = useState<string | null>(null);
   return (
     <section>
       <div className="label" style={{ marginBottom: 6 }}>{vi.socialLabel}</div>
@@ -33,8 +35,8 @@ export function SocialFleetSection({ s, onSync, onDryRun, onRetry }: Props) {
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", margin: "12px 0" }}>
               <DotMatrix dots={s.matrix} />
               <div style={{ display: "flex", flexDirection: "column", gap: 8, alignItems: "flex-end" }}>
-                <div className="mono" style={{ fontSize: 11, color: "var(--text-2)" }}>
-                  {vi.throughput}: {s.throughputPerMin} req/m · {vi.concurrency}: {s.maxConcurrency} {vi.max}
+                <div data-testid="throughput" className="mono" style={{ fontSize: 11, color: "var(--text-2)" }}>
+                  {vi.throughput}: {s.throughputPerMin === null ? vi.unknown : `${s.throughputPerMin} req/m`} · {vi.concurrency}: {s.maxConcurrency} {vi.max}
                 </div>
                 <SparklinePair latency={s.latencyHistory} throughput={s.throughputHistory} />
                 <div style={{ display: "flex", gap: 8 }}>
@@ -45,7 +47,11 @@ export function SocialFleetSection({ s, onSync, onDryRun, onRetry }: Props) {
             </div>
             <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
               {s.networks.map((n) => (
-                <SocialAccountRow key={n.id} n={n} onRetry={() => onRetry(n.id)} />
+                <SocialAccountRow key={n.id} n={n}
+                  accounts={accounts.filter((a) => a.group === n.id)}
+                  expanded={expanded === n.id}
+                  onToggle={() => setExpanded(expanded === n.id ? null : n.id)}
+                  onRetry={() => onRetry(n.id)} />
               ))}
             </div>
           </>

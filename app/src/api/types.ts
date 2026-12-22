@@ -14,12 +14,28 @@ export interface SocialNetwork {
   quarantined: number;
 }
 
+export interface AccountDetail {
+  id: string;
+  group: string;
+  /** Two-letter region code: US, UK, CA, SG, JP, KR. */
+  region: string;
+  /** host:port of the proxy, credentials already removed by the backend. */
+  endpoint: string;
+  ip: string | null;
+  /** Backend session state: Active, Failover, Quarantined, Stopped, ... */
+  state: string;
+  blocked: boolean;
+  locked: boolean;
+}
+
 export interface FleetSnapshot {
   fleetOn: boolean;
   activeSessions: number;
   online: number;
   quarantined: number;
-  pingMs: number;
+  /** Median TCP-connect time to the proxies; null when not measurable. */
+  pingMs: number | null;
+  accountList: AccountDetail[];
   rulesApplied: number;
   rulesTotal: number;
   badges: {
@@ -31,7 +47,8 @@ export interface FleetSnapshot {
   muse: { healthy: number; total: number; batch: string; batches: string[] };
   social: {
     preset: string;
-    throughputPerMin: number;
+    /** No measurement source yet: null. */
+    throughputPerMin: number | null;
     maxConcurrency: number;
     networks: SocialNetwork[];
     /** 16 x 6 = 96 dots, row-major. */

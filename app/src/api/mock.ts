@@ -1,6 +1,21 @@
 import type {
-  DotState, DryRunResult, FleetApi, FleetSnapshot, PendingAction, RuleDiffLine,
+  AccountDetail, DotState, DryRunResult, FleetApi, FleetSnapshot, PendingAction, RuleDiffLine,
 } from "./types";
+
+const REGIONS = ["US", "UK", "CA", "SG", "KR", "JP"];
+
+function mockAccounts(group: string, n: number, dead: number): AccountDetail[] {
+  return Array.from({ length: n }, (_, i) => ({
+    id: `${group}_${String(i + 1).padStart(3, "0")}`,
+    group,
+    region: REGIONS[i % REGIONS.length]!,
+    endpoint: `203.0.113.${(i % 200) + 10}:1080`,
+    ip: `203.0.113.${(i % 200) + 10}`,
+    state: i >= n - dead ? "Quarantined" : "Active",
+    blocked: i >= n - dead,
+    locked: i === 0 && group === "muse",
+  }));
+}
 
 function initialSnapshot(): FleetSnapshot {
   const matrix: DotState[] = Array.from({ length: 96 }, (_, i) =>
@@ -13,6 +28,10 @@ function initialSnapshot(): FleetSnapshot {
     pingMs: 14,
     rulesApplied: 188,
     rulesTotal: 188,
+    accountList: [
+      ...mockAccounts("muse", 100, 0), ...mockAccounts("ig", 42, 0), ...mockAccounts("yt", 16, 0),
+      ...mockAccounts("x", 28, 0), ...mockAccounts("tt", 18, 0), ...mockAccounts("fb", 12, 2),
+    ],
     badges: { f4Island: true, wfpActive: true, tailscaleV6: true, tailscalePrefix: "fd7a:115c:a1e0::/48" },
     muse: { healthy: 100, total: 100, batch: "Muse-100-Batch", batches: ["Muse-100-Batch", "Muse-50-Batch", "Muse-25-Canary"] },
     social: {
@@ -60,6 +79,8 @@ export class MockApi implements FleetApi {
   rolledBack: PendingAction[] = [];
   forceIssues: string[] = [];
   failNext: string | null = null;
+  /** Test hook: mutate the snapshot returned by getSnapshot. */
+  override: ((s: FleetSnapshot) => void) | null = null;
   private snap = initialSnapshot();
 
   async getSnapshot(): Promise<FleetSnapshot> {
@@ -68,7 +89,9 @@ export class MockApi implements FleetApi {
       this.failNext = null;
       throw new Error(m);
     }
-    return structuredClone(this.snap);
+    const out = structuredClone(this.snap);
+    this.override?.(out);
+    return out;
   }
 
   async dryRun(a: PendingAction): Promise<DryRunResult> {
@@ -103,6 +126,8 @@ export class MockApi implements FleetApi {
         const n = s.social.networks.find((x) => x.id === a.network);
         if (n && !undo && n.quarantined > 0) {
           n.quarantined -= 1; n.healthy += 1; s.quarantined -= 1; s.online += 1;
+          const acc = s.accountList.find((x) => x.group === n.id && x.state === "Quarantined");
+          if (acc) { acc.state = "Active"; acc.blocked = false; }
         } else if (n && undo) {
           n.quarantined += 1; n.healthy -= 1; s.quarantined += 1; s.online -= 1;
         }

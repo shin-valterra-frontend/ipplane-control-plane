@@ -9,7 +9,22 @@ pub struct Group {
     pub active: u32,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AccountRow {
+    pub id: String,
+    pub group: String,
+    pub region: String,
+    pub endpoint: String,
+    pub ip: Option<String>,
+    pub state: String,
+    pub blocked: bool,
+    pub locked: bool,
+}
+
 pub struct Inputs<'a> {
+    pub accounts: &'a [AccountRow],
+    /// Median TCP-connect time to the proxies, if measurable.
+    pub ping_ms: Option<u32>,
     pub running: bool,
     pub armed: bool,
     pub paused: bool,
@@ -18,6 +33,9 @@ pub struct Inputs<'a> {
 }
 
 fn title(s: &str) -> String {
+    if s == "ungrouped" {
+        return "Chưa phân nhóm".to_owned();
+    }
     let mut c = s.chars();
     c.next()
         .map(|f| f.to_uppercase().collect::<String>() + c.as_str())
@@ -36,7 +54,8 @@ pub fn to_ui(i: &Inputs) -> Value {
         .map(|g| {
             json!({
                 "id": g.name,
-                "code": g.name.chars().take(2).collect::<String>().to_uppercase(),
+                "code": if g.name == "ungrouped" { "··".to_owned() }
+                        else { g.name.chars().take(2).collect::<String>().to_uppercase() },
                 "name": title(&g.name),
                 "accounts": g.accounts,
                 "healthy": g.active,
@@ -57,16 +76,20 @@ pub fn to_ui(i: &Inputs) -> Value {
         "activeSessions": total,
         "online": active,
         "quarantined": total - active,
-        "pingMs": 0,
+        "pingMs": i.ping_ms,
+        "accountList": i.accounts.iter().map(|a| json!({
+            "id": a.id, "group": a.group, "region": a.region, "endpoint": a.endpoint,
+            "ip": a.ip, "state": a.state, "blocked": a.blocked, "locked": a.locked,
+        })).collect::<Vec<_>>(),
         "rulesApplied": if i.running { i.rules_total } else { 0 },
         "rulesTotal": i.rules_total,
         "badges": { "f4Island": true, "wfpActive": i.running && i.armed, "tailscaleV6": true,
                     "tailscalePrefix": "fd7a:115c:a1e0::/48" },
         "muse": { "healthy": m_ok, "total": m_total, "batch": "Muse-100-Batch",
                   "batches": ["Muse-100-Batch"] },
-        "social": { "preset": "ULTRA-PROMPT-100", "throughputPerMin": 0, "maxConcurrency": 64,
+        "social": { "preset": "ULTRA-PROMPT-100", "throughputPerMin": Value::Null, "maxConcurrency": 64,
                     "networks": networks, "matrix": matrix,
-                    "latencyHistory": [0, 0], "throughputHistory": [0, 0] },
+                    "latencyHistory": [], "throughputHistory": [] },
         "killSwitch": { "armed": i.running && i.armed, "blockAccountTraffic": false,
                         "hardPermit": true, "mediaUdp": 9000, "mediaTcp": 1935, "ipv6Bypass": true },
         "systemHealthPct": if total == 0 { 100 } else { 100 * active / total },
@@ -89,6 +112,8 @@ mod tests {
     fn groups_become_networks_and_muse_is_split_out() {
         let groups = [g("muse", 100, 100), g("ig", 42, 42), g("fb", 12, 10)];
         let v = to_ui(&Inputs {
+            accounts: &[],
+            ping_ms: None,
             running: true,
             armed: true,
             paused: false,
@@ -107,6 +132,8 @@ mod tests {
     fn dot_matrix_scales_with_health_and_has_96_dots() {
         let groups = [g("ig", 100, 50)];
         let v = to_ui(&Inputs {
+            accounts: &[],
+            ping_ms: None,
             running: true,
             armed: true,
             paused: false,
@@ -121,6 +148,8 @@ mod tests {
     #[test]
     fn stopped_engine_shows_fleet_off_and_wfp_inactive() {
         let v = to_ui(&Inputs {
+            accounts: &[],
+            ping_ms: None,
             running: false,
             armed: true,
             paused: false,
@@ -133,8 +162,53 @@ mod tests {
     }
 
     #[test]
+    fn ungrouped_is_shown_in_vietnamese_and_ping_is_null_when_unmeasured() {
+        let v = to_ui(&Inputs {
+            accounts: &[],
+            ping_ms: None,
+            running: false,
+            armed: false,
+            paused: false,
+            groups: &[g("ungrouped", 1, 1)],
+            rules_total: 0,
+        });
+        assert_eq!(v["social"]["networks"][0]["name"], "Chưa phân nhóm");
+        assert_eq!(v["social"]["networks"][0]["code"], "··");
+        assert!(v["pingMs"].is_null());
+        assert!(v["social"]["throughputPerMin"].is_null());
+    }
+
+    #[test]
+    fn account_rows_are_passed_through_for_the_detail_list() {
+        let acc = [AccountRow {
+            id: "ig_1".into(),
+            group: "ig".into(),
+            region: "US".into(),
+            endpoint: "203.0.113.12:1080".into(),
+            ip: Some("203.0.113.12".into()),
+            state: "Active".into(),
+            blocked: false,
+            locked: false,
+        }];
+        let v = to_ui(&Inputs {
+            accounts: &acc,
+            ping_ms: Some(31),
+            running: true,
+            armed: true,
+            paused: false,
+            groups: &[g("ig", 1, 1)],
+            rules_total: 1,
+        });
+        assert_eq!(v["accountList"][0]["region"], "US");
+        assert_eq!(v["accountList"][0]["endpoint"], "203.0.113.12:1080");
+        assert_eq!(v["pingMs"], 31);
+    }
+
+    #[test]
     fn empty_fleet_does_not_divide_by_zero() {
         let v = to_ui(&Inputs {
+            accounts: &[],
+            ping_ms: None,
             running: false,
             armed: false,
             paused: false,

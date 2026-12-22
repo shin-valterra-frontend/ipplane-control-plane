@@ -5,12 +5,11 @@ import { vi } from "../i18n/vi";
 interface Props {
   k: FleetSnapshot["killSwitch"];
   healthPct: number;
-  onToggleBlock(on: boolean): void;
   onCleanup(): void;
   onDiags(): void;
 }
 
-export function KillSwitchCard({ k, healthPct, onToggleBlock, onCleanup, onDiags }: Props) {
+export function KillSwitchCard({ k, healthPct, onCleanup, onDiags }: Props) {
   return (
     <section>
       <div className="label" style={{ marginBottom: 6 }}>{vi.wfpLabel}</div>
@@ -19,12 +18,7 @@ export function KillSwitchCard({ k, healthPct, onToggleBlock, onCleanup, onDiags
           <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
             <Lock size={18} color="var(--danger)" />
             <span style={{ fontSize: 12, fontWeight: 600, flex: 1 }}>
-              {vi.killSwitch}: {k.armed ? vi.armed : "—"} / {vi.blockTraffic} (
-              <button onClick={() => onToggleBlock(!k.blockAccountTraffic)} aria-pressed={k.blockAccountTraffic}
-                className="mono" style={{ background: "none", border: 0, padding: 0,
-                  color: k.blockAccountTraffic ? "var(--danger)" : "var(--text-2)", fontWeight: 600 }}>
-                {k.blockAccountTraffic ? vi.on : vi.off}
-              </button>)
+              {vi.killSwitch}: {k.armed ? vi.armed : vi.notArmed} · {vi.perLane}
             </span>
             {k.hardPermit && <span className="pill">{vi.hardPermit}</span>}
           </div>
