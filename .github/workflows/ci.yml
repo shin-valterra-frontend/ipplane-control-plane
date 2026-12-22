@@ -42,11 +42,41 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
-      - run: powershell -NoProfile -File scripts/package.ps1 -WithGui
+      - run: powershell -NoProfile -File scripts/package.ps1 -WithGui -Installer
+      - name: Silent install, check files, uninstall (runner is Administrator)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Continue"
+          $fail = @()
+          $setup = (Get-ChildItem dist -Filter "*-setup.exe" | Select-Object -First 1).FullName
+          Write-Host "::notice::setup=$setup"
+          $p = Start-Process $setup -ArgumentList '/S' -Wait -PassThru
+          Write-Host "::notice::installer exit code $($p.ExitCode)"
+          $candidates = @((Join-Path $env:ProgramFiles "IppLane"), (Join-Path $env:LOCALAPPDATA "IppLane"), (Join-Path $env:LOCALAPPDATA "Programs\IppLane"))
+          $d = $candidates | Where-Object { Test-Path (Join-Path $_ "ipplane-app.exe") } | Select-Object -First 1
+          if (-not $d) { Write-Host "::error::app not found in: $($candidates -join ' | ')"; exit 1 }
+          Write-Host "::notice::installed at $d"
+          $list = (Get-ChildItem $d -Recurse -File | ForEach-Object { $_.FullName.Substring($d.Length) }) -join "; "
+          Write-Host "::notice::files: $list"
+          foreach ($f in 'ipplane-app.exe','ipplane.exe','ipplane-diag.exe','defaults\policy.toml','defaults\presets.toml','defaults\docs\accounts.yaml','docs\USER_GUIDE.md') {
+            if (-not (Test-Path (Join-Path $d $f))) { $fail += "missing $f" }
+          }
+          $out = & (Join-Path $d "ipplane.exe") validate --root (Join-Path $d "defaults") 2>&1 | Out-String
+          Write-Host "::notice::validate exit=$LASTEXITCODE out=$($out -replace '\r?\n',' / ')"
+          if ($LASTEXITCODE -notin 0,2,3) { $fail += "installed ipplane.exe validate exit $LASTEXITCODE" }
+          $un = Join-Path $d "uninstall.exe"
+          if (Test-Path $un) { Start-Process $un -ArgumentList '/S' -Wait; Start-Sleep -Seconds 5 } else { $fail += "no uninstall.exe" }
+          if (Test-Path (Join-Path $d "ipplane-app.exe")) { $fail += "uninstall left the app behind" }
+          foreach ($m in $fail) { Write-Host "::error::$m" }
+          if ($fail.Count -gt 0) { exit 1 }
+          exit 0   # do not let validate's expected exit code 2 become the step's exit code
       - uses: actions/upload-artifact@v4
         with:
           name: ipplane-windows-x64
-          path: dist/*.zip
+          path: |
+            dist/*.zip
+            dist/*-setup.exe
+            dist/*-setup.exe.sha256
   dag-linux:
     runs-on: ubuntu-latest
     steps:
@@ -100,11 +130,21 @@ jobs:
           node-version: "22"
       - run: brew install ripgrep
       - run: cargo test --workspace --no-fail-fast
-      - name: Package (CLI + GUI)
-        run: WITH_GUI=1 bash scripts/package.sh
+      - name: Package (CLI + GUI + .app/.dmg)
+        run: WITH_INSTALLER=1 bash scripts/package.sh
       - uses: actions/upload-artifact@v4
         with:
           name: ipplane-macos-arm64
-          path: dist/*.tar.gz
+          path: |
+            dist/*.tar.gz
+            dist/*.dmg
       - name: pf smoke (real pfctl, root, private anchor, documentation-range IP only)
-        run: sudo -E env "PATH=$PATH" "HOME=$HOME" IPPLANE_PF_SMOKE=1 cargo test -p ipplane-platform --test pf_smoke -- --nocapture
+        run: |
+          set +e
+          OUT=$(sudo -E env "PATH=$PATH" "HOME=$HOME" IPPLANE_PF_SMOKE=1 cargo test -p ipplane-platform --test pf_smoke -- --nocapture 2>&1)
+          RC=$?
+          echo "$OUT" | tail -60
+          if [ $RC -ne 0 ]; then
+            echo "::error::pf smoke failed rc=$RC: $(echo "$OUT" | grep -v '^\s*Compiling' | tail -25 | tr '\n' '|' | cut -c1-1800)"
+          fi
+          exit $RC

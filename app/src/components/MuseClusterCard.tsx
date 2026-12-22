@@ -10,9 +10,10 @@ interface Props {
   geoDb: GeoDbStatus;
   onProbe(id: string): Promise<void> | void;
   onEdit(a: AccountDetail): void;
+  onGeoHelp(): void;
 }
 
-export function MuseClusterCard({ s, accounts, geoDb, onProbe, onEdit }: Props) {
+export function MuseClusterCard({ s, accounts, geoDb, onProbe, onEdit, onGeoHelp }: Props) {
   const [open, setOpen] = useState(false);
   const pct = (s.healthy / s.total) * 100;
   return (
@@ -26,8 +27,8 @@ export function MuseClusterCard({ s, accounts, geoDb, onProbe, onEdit }: Props) 
           {open ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
         </button>
         <Sparkles size={18} color="var(--cyan)" />
-        <span style={{ fontSize: 12, fontWeight: 600, flex: 1, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{vi.museTitle}</span>
-        <div style={{ width: 100, height: 6, borderRadius: 3, background: "var(--elevated-pill)" }}>
+        <span style={{ fontSize: 12, fontWeight: 600, flex: "1 1 150px", minWidth: 150, lineHeight: 1.25 }}>{vi.museTitle}</span>
+        <div style={{ width: 100, height: 6, borderRadius: 3, background: "var(--elevated-pill)", flex: "0 0 auto" }}>
           <div style={{ width: `${pct}%`, height: "100%", borderRadius: 3, background: "var(--healthy)" }} />
         </div>
         <span className="mono" style={{ fontSize: 11, color: "var(--healthy)" }}>
@@ -37,7 +38,7 @@ export function MuseClusterCard({ s, accounts, geoDb, onProbe, onEdit }: Props) 
           {s.batches.map((b) => <option key={b}>{b}</option>)}
         </select>
       </div>
-      {open && <AccountList label="Muse" accounts={accounts} geoDb={geoDb} onProbe={onProbe} onEdit={onEdit} />}
+      {open && <AccountList label="Muse" accounts={accounts} geoDb={geoDb} onProbe={onProbe} onEdit={onEdit} onGeoHelp={onGeoHelp} />}
     </section>
   );
 }

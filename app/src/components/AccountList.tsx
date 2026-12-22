@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { ArrowRight, Check, Lock, Pencil, ScanSearch } from "lucide-react";
+import { ArrowRight, Check, Info, Lock, Pencil, ScanSearch } from "lucide-react";
 import type { AccountDetail, GeoDbStatus } from "../api/types";
 import { vi } from "../i18n/vi";
 import { FlagCode } from "./Flag";
@@ -13,9 +13,10 @@ interface Props {
   geoDb: GeoDbStatus;
   onProbe(id: string): Promise<void> | void;
   onEdit(a: AccountDetail): void;
+  onGeoHelp(): void;
 }
 
-export function AccountList({ label, accounts, geoDb, onProbe, onEdit }: Props) {
+export function AccountList({ label, accounts, geoDb, onProbe, onEdit, onGeoHelp }: Props) {
   const [probing, setProbing] = useState<string | null>(null);
   const probe = async (id: string) => {
     setProbing(id);
@@ -28,8 +29,12 @@ export function AccountList({ label, accounts, geoDb, onProbe, onEdit }: Props) 
   return (
     <div>
       {geoDb !== "loaded" && (
-        <div className="mono" style={{ fontSize: 11, color: "var(--warning)", padding: "4px 12px" }}>
-          {geoDb === "missing" ? vi.geoMissing : vi.geoBroken}
+        <div role="note" data-tone="info"
+          style={{ display: "flex", alignItems: "center", gap: 8, margin: "4px 0", padding: "5px 10px", fontSize: 11,
+            color: "var(--text-2)", background: "var(--elevated-pill)", border: "1px solid var(--border)", borderRadius: 6 }}>
+          <Info size={13} color="var(--cyan)" aria-hidden />
+          <span style={{ flex: 1 }}>{geoDb === "missing" ? vi.geoMissing : vi.geoBroken}</span>
+          <button className="btn" style={{ height: 22, padding: "0 8px", fontSize: 11 }} onClick={onGeoHelp}>{vi.geoHowTo}</button>
         </div>
       )}
       <ul aria-label={`${vi.accountsOf} ${label}`}

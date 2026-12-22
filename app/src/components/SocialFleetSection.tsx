@@ -12,12 +12,13 @@ interface Props {
   geoDb: GeoDbStatus;
   onProbe(id: string): Promise<void> | void;
   onEdit(a: AccountDetail): void;
+  onGeoHelp(): void;
   onSync(): void;
   onDryRun(): void;
   onRetry(n: SocialId): void;
 }
 
-export function SocialFleetSection({ s, accounts, geoDb, onProbe, onEdit, onSync, onDryRun, onRetry }: Props) {
+export function SocialFleetSection({ s, accounts, geoDb, onProbe, onEdit, onGeoHelp, onSync, onDryRun, onRetry }: Props) {
   const [open, setOpen] = useState(true);
   const [expanded, setExpanded] = useState<string | null>(null);
   return (
@@ -56,6 +57,7 @@ export function SocialFleetSection({ s, accounts, geoDb, onProbe, onEdit, onSync
                   geoDb={geoDb}
                   onProbe={onProbe}
                   onEdit={onEdit}
+                  onGeoHelp={onGeoHelp}
                   onToggle={() => setExpanded(expanded === n.id ? null : n.id)}
                   onRetry={() => onRetry(n.id)} />
               ))}

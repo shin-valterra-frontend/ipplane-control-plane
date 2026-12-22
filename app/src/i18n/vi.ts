@@ -79,6 +79,10 @@ export const vi = {
   } as Record<string, string>,
   help: "Hướng dẫn sử dụng",
   helpTitle: "Hướng dẫn sử dụng nhanh",
+  settings: "CÀI ĐẶT CỬA SỔ",
+  trayLabel: "Thu nhỏ xuống khay hệ thống (System Tray)",
+  trayHint: "Bật: nút - ẩn cửa sổ xuống khay, bấm biểu tượng khay để mở lại. Tắt: thu nhỏ xuống taskbar.",
+  geoHowTo: "Cách thêm DB GeoIP",
   helpSections: [
     ["1. Nạp tài khoản", "Sửa file docs/accounts.yaml cạnh ipplane-gui.exe (lưu UTF-8). Mỗi tài khoản gồm: id, region (US, UK, CA, SG, KR, JP), locked_region, asn, proxy_url (IP cố định hoặc host chỉ có một địa chỉ) và group (muse, ig, yt, x, tt, fb…). Nhóm muse hiện ở khối MUSE; các nhóm khác ở khối MẠNG XÃ HỘI."],
     ["2. Kiểm tra trước khi chạy", "Bấm CHẨN ĐOÁN: phải báo 0 vấn đề. Bấm vào một nhóm để xem từng tài khoản: mã nước [US]/[UK]…, IP:port và trạng thái. Đối chiếu đúng nước và IP mong đợi. Tài khoản UK khóa vùng (F4) không bao giờ bị đổi nước."],

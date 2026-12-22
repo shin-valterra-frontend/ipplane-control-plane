@@ -17,6 +17,7 @@ export function App({ api, onClose }: { api: FleetApi; onClose?: () => void }) {
   const s = useFleet(store, (x) => x.snapshot);
   const viewMode = useFleet(store, (x) => x.viewMode);
   const pinned = useFleet(store, (x) => x.alwaysOnTop);
+  const tray = useFleet(store, (x) => x.trayOnMinimize);
   const modal = useFleet(store, (x) => x.modal);
   const editor = useFleet(store, (x) => x.editor);
   const error = useFleet(store, (x) => x.error);
@@ -54,10 +55,10 @@ export function App({ api, onClose }: { api: FleetApi; onClose?: () => void }) {
           {s ? (
             <>
               <GlobalFleetHero s={s} onToggle={toggleFleet} />
-              <MuseClusterCard s={s.muse} geoDb={s.geoDb} onProbe={probe} onEdit={st.openEditor}
+              <MuseClusterCard s={s.muse} geoDb={s.geoDb} onProbe={probe} onEdit={st.openEditor} onGeoHelp={() => setHelp(true)}
                 accounts={s.accountList.filter((a) => a.group === "muse")} />
               <SocialFleetSection s={s.social} accounts={s.accountList} geoDb={s.geoDb}
-                onProbe={probe} onEdit={st.openEditor}
+                onProbe={probe} onEdit={st.openEditor} onGeoHelp={() => setHelp(true)}
                 onSync={() => void st.request({ kind: "syncPreset" })}
                 onDryRun={() => void st.request({ kind: "syncPreset" })}
                 onRetry={(network) => void st.request({ kind: "retryQuarantine", network })} />
@@ -70,7 +71,9 @@ export function App({ api, onClose }: { api: FleetApi; onClose?: () => void }) {
         </>
       )}
       {error && <div role="alert" className="mono" style={{ fontSize: 11, color: "var(--danger)" }}>{vi.errorPrefix}: {error}</div>}
-      {help && !compact && <HelpModal onClose={() => setHelp(false)} />}
+      {help && !compact && (
+        <HelpModal trayOnMinimize={tray} onToggleTray={(on) => void st.setTrayOnMinimize(on)} onClose={() => setHelp(false)} />
+      )}
       {editor && !compact && (
         <EditAccountModal editor={editor} loadPool={loadPool}
           onPreview={(f) => void st.previewEdit(f)}

@@ -2,6 +2,15 @@
 
 **Trạng thái:** logic điều khiển (F1–F4, profile, probation, fleet) chạy y hệt Windows. Lớp chặn lưu lượng dùng **pf** (packet filter của macOS) thay cho WFP. Backend pf đã có test đơn vị và smoke test với `pfctl` thật trên runner macOS (Apple silicon) trong CI; **chưa được chạy trên MacBook của bạn**. Phần GUI Tauri trên macOS **chưa kiểm chứng**; dùng dòng lệnh làm đường chính.
 
+## 0. Bản `.dmg` / `.app` (chưa kiểm chứng trên Mac thật)
+
+CI (job macOS, đang để chế độ thông tin) cố tạo `IppLane-<ver>-macos-arm64.dmg`. Nếu có: mở `.dmg`, kéo `IppLane.app` vào Applications. App **chưa được ký/notarize** (cần tài khoản Apple Developer): lần đầu bấm chuột phải → Open, hoặc `xattr -dr com.apple.quarantine /Applications/IppLane.app`.
+
+- **Quyền root:** pf cần root, và app mở bằng double-click không có root. Dùng `IppLane-Admin.command` (nằm trong `.tar.gz`): bấm đúp, Terminal hỏi mật khẩu rồi chạy app bằng `sudo`. Mở app thường vẫn xem/sửa/validate/GeoIP được, nhưng bật công tắc đội sẽ báo không đủ quyền.
+- **Dữ liệu** ở `~/Library/Application Support/IppLane` (tự chép mẫu từ gói lần đầu, không bị ghi đè khi nâng cấp).
+- **Network Extension:** chưa có. Cần chứng nhận Apple Developer, và là hướng tương lai nếu pf không đủ; hiện dùng pf không cần ký.
+- GUI Tauri trên macOS chưa ai chạy thử; dòng lệnh (mục 1–4) là đường chính.
+
 ## 1. Cài đặt
 
 Tải bản `ipplane-<ver>-macos-arm64.tar.gz` (artifact của CI hoặc tự build bằng `bash scripts/package.sh`), rồi:

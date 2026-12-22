@@ -47,6 +47,15 @@ Kiểm tra: `netsh wfp show filters` rồi tìm `ipplane`.
 - Kill lane theo egress IP:cổng của account; chưa lọc theo ứng dụng/tiến trình.
 - Test WFP thật chạy trên máy ảo CI của GitHub; hãy thử trên máy bạn bằng 1–2 account trước khi bật cả 100.
 
+## Cài đặt 1-click (Windows)
+
+CI tạo `IppLane-<ver>-windows-x64-setup.exe` (NSIS, kèm `.sha256`). Bấm đúp để cài: file đi vào `C:\Program Files\IppLane` (`ipplane-app.exe`, `ipplane.exe`, `ipplane-diag.exe`, `defaults\`, `docs\`), có shortcut Start Menu/Desktop và mục gỡ cài đặt. Build tay: `powershell -File scripts\package.ps1 -WithGui -Installer`.
+
+- **Quyền Admin:** bản release của GUI tự xin UAC khi mở (cần để cài rule WFP); `ipplane.exe` con kế thừa quyền đó.
+- **Dữ liệu của bạn** nằm ở `C:\ProgramData\IppLane` (`policy.toml`, `presets.toml`, `docs\accounts.yaml`, `docs\accounts.backups\`, `GeoLite2-Country.mmdb`). Lần chạy đầu tự chép mẫu từ `defaults\`; **nâng cấp hoặc cài lại không ghi đè** file đã có. Gỡ cài đặt cũng không xóa thư mục này.
+- Bản zip vẫn chạy kiểu portable: nếu `policy.toml` nằm cạnh exe thì dùng thư mục đó. `IPPLANE_ROOT` luôn được ưu tiên.
+- Installer chưa ký số: SmartScreen sẽ hỏi "Windows protected your PC" → More info → Run anyway.
+
 ## Giao diện (GUI)
 
 GeoIP offline, cờ quốc gia, đổi proxy từng tài khoản, thu gọn 14%: xem `docs/USER_GUIDE.md`. Mã thoát của `ipplane validate`: 0 sạch, 2 có tài khoản UNPROTECTED, 3 chỉ lệch quốc gia GeoIP.

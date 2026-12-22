@@ -12,9 +12,10 @@ interface Props {
   onRetry(): void;
   onProbe(id: string): Promise<void> | void;
   onEdit(a: AccountDetail): void;
+  onGeoHelp(): void;
 }
 
-export function SocialAccountRow({ n, accounts, expanded, geoDb, onToggle, onRetry, onProbe, onEdit }: Props) {
+export function SocialAccountRow({ n, accounts, expanded, geoDb, onToggle, onRetry, onProbe, onEdit, onGeoHelp }: Props) {
   const warn = n.quarantined > 0;
   const color = warn ? "var(--warning)" : "var(--healthy)";
   return (
@@ -27,7 +28,7 @@ export function SocialAccountRow({ n, accounts, expanded, geoDb, onToggle, onRet
         </button>
         <span className="mono" style={{ width: 28, height: 22, borderRadius: 6, display: "grid", placeItems: "center",
           fontSize: 11, background: "var(--elevated-pill)" }}>{n.code}</span>
-        <span style={{ fontSize: 12, flex: 1 }}>{n.name}</span>
+        <span title={n.name} style={{ fontSize: 12, flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{n.name}</span>
         {warn && <span className="mono" style={{ fontSize: 11, color }}>{n.quarantined} {vi.quarantined}</span>}
         <span className="mono" style={{ fontSize: 11, color }}>{n.healthy}/{n.accounts}</span>
         {warn && (
@@ -36,7 +37,7 @@ export function SocialAccountRow({ n, accounts, expanded, geoDb, onToggle, onRet
           </button>
         )}
       </div>
-      {expanded && <AccountList label={n.name} accounts={accounts} geoDb={geoDb} onProbe={onProbe} onEdit={onEdit} />}
+      {expanded && <AccountList label={n.name} accounts={accounts} geoDb={geoDb} onProbe={onProbe} onEdit={onEdit} onGeoHelp={onGeoHelp} />}
     </div>
   );
 }

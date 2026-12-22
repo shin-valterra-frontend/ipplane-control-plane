@@ -1,0 +1,23 @@
+{
+  "bundle": {
+    "active": true,
+    "targets": ["app", "dmg"],
+    "publisher": "IppLane",
+    "icon": ["icons/32x32.png", "icons/128x128.png", "icons/128x128@2x.png", "icons/icon.icns", "icons/icon.ico"],
+    "resources": {
+      "../../target/release/ipplane": "ipplane",
+      "../../target/release/ipplane-diag": "ipplane-diag",
+      "../../policy.toml": "defaults/policy.toml",
+      "../../presets.toml": "defaults/presets.toml",
+      "../../docs/accounts.yaml": "defaults/docs/accounts.yaml",
+      "../../docs/proxy-pool.example.yaml": "defaults/docs/proxy-pool.example.yaml",
+      "../../docs/USER_GUIDE.md": "docs/USER_GUIDE.md",
+      "../../docs/RUNBOOK.md": "docs/RUNBOOK.md",
+      "../../docs/RUNBOOK-macos.md": "docs/RUNBOOK-macos.md"
+    },
+    "macOS": {
+      "signingIdentity": "-",
+      "minimumSystemVersion": "11.0"
+    }
+  }
+}

@@ -42,8 +42,14 @@ pub struct Inputs<'a> {
 }
 
 fn title(s: &str) -> String {
-    if s == "ungrouped" {
-        return "Chưa phân nhóm".to_owned();
+    match s {
+        "ungrouped" => return "Chưa phân nhóm".to_owned(),
+        "ig" => return "Instagram".to_owned(),
+        "yt" => return "YouTube".to_owned(),
+        "x" => return "X/Twitter".to_owned(),
+        "tt" => return "TikTok".to_owned(),
+        "fb" => return "Facebook".to_owned(),
+        _ => {}
     }
     let mut c = s.chars();
     c.next()
@@ -173,6 +179,42 @@ mod tests {
         assert_eq!(v["fleetOn"], false);
         assert_eq!(v["badges"]["wfpActive"], false);
         assert_eq!(v["rulesApplied"], 0);
+    }
+
+    #[test]
+    fn known_social_groups_get_proper_names_and_codes() {
+        let groups = [
+            g("ig", 1, 1),
+            g("yt", 1, 1),
+            g("x", 1, 1),
+            g("tt", 1, 1),
+            g("fb", 1, 1),
+            g("threads", 1, 1),
+        ];
+        let v = to_ui(&Inputs {
+            geo_db: "loaded",
+            accounts: &[],
+            ping_ms: None,
+            running: true,
+            armed: true,
+            paused: false,
+            groups: &groups,
+            rules_total: 0,
+        });
+        let n = |i: usize, f: &str| v["social"]["networks"][i][f].as_str().unwrap().to_owned();
+        assert_eq!(
+            (n(0, "name"), n(0, "code")),
+            ("Instagram".into(), "IG".into())
+        );
+        assert_eq!(n(1, "name"), "YouTube");
+        assert_eq!(n(2, "name"), "X/Twitter");
+        assert_eq!(n(3, "name"), "TikTok");
+        assert_eq!(n(4, "name"), "Facebook");
+        assert_eq!(
+            (n(5, "name"), n(5, "code")),
+            ("Threads".into(), "TH".into()),
+            "unknown groups are Title-cased"
+        );
     }
 
     #[test]
