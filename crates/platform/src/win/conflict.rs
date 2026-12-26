@@ -391,6 +391,9 @@ fn hit(b: &Prepared<'_>, permit: &Dims) -> Option<(Hit, Dims)> {
 struct Names<'a> {
     providers: BTreeMap<u128, &'a Provider>,
     sublayers: BTreeMap<u128, &'a Sublayer>,
+    /// Weight of the `IppLane` sublayer. Windows keeps weights unique and moves a new sublayer to
+    /// the next free value (0x8001, ...), so the installed weight wins over the requested one.
+    own_weight: u16,
 }
 
 impl Names<'_> {
@@ -426,7 +429,7 @@ impl Names<'_> {
                 "provider \"{provider}\", sublayer \"{}\" trọng số 0x{:04X} ({} IppLane)",
                 s.name,
                 s.weight,
-                match s.weight.cmp(&IPPLANE_SUBLAYER_WEIGHT) {
+                match s.weight.cmp(&self.own_weight) {
                     std::cmp::Ordering::Greater => "đứng trước",
                     std::cmp::Ordering::Equal => "ngang",
                     std::cmp::Ordering::Less => "đứng sau",
@@ -485,19 +488,12 @@ fn own_state(state: &WfpState, expected: &[WfpFilterSpec]) -> Finding {
         })
         .map(|s| s.name.clone())
         .collect();
-    if !missing.is_empty() || sub.weight != IPPLANE_SUBLAYER_WEIGHT {
-        let mut text = format!(
-            "sublayer IppLane có trọng số 0x{:04X} (chuẩn 0x{IPPLANE_SUBLAYER_WEIGHT:04X})",
-            sub.weight
+    if !missing.is_empty() {
+        let text = format!(
+            "sublayer IppLane thiếu {} PERMIT so với policy: {}",
+            missing.len(),
+            sample(missing.into_iter())
         );
-        if !missing.is_empty() {
-            let _ = write!(
-                text,
-                ", thiếu {} PERMIT so với policy: {}",
-                missing.len(),
-                sample(missing.into_iter())
-            );
-        }
         return Finding {
             verdict: Verdict::Warn,
             text,
@@ -511,8 +507,10 @@ fn own_state(state: &WfpState, expected: &[WfpFilterSpec]) -> Finding {
     Finding {
         verdict: Verdict::Pass,
         text: format!(
-            "sublayer IppLane có đủ PERMIT ({} filter, trong đó {blocks} BLOCK khóa làn)",
-            own.len()
+            "sublayer IppLane có đủ PERMIT ({} filter, trong đó {blocks} BLOCK khóa làn), \
+             trọng số thật 0x{:04X}",
+            own.len(),
+            sub.weight
         ),
         hint: Some(format!(
             "nếu IppLane đã tắt thì đây là filter sót: chạy `{CLEANUP}`"
@@ -569,6 +567,11 @@ pub fn analyze(state: &WfpState, expected: &[WfpFilterSpec]) -> Report {
     let names = Names {
         providers: state.providers.iter().map(|p| (p.key, p)).collect(),
         sublayers: state.sublayers.iter().map(|s| (s.key, s)).collect(),
+        own_weight: state
+            .sublayers
+            .iter()
+            .find(|s| s.key == IPPLANE_SUBLAYER_GUID)
+            .map_or(IPPLANE_SUBLAYER_WEIGHT, |s| s.weight),
     };
     let foreign: Vec<Prepared<'_>> = state
         .filters
@@ -959,11 +962,12 @@ mod tests {
         s.sublayers.push(Sublayer {
             key: IPPLANE_SUBLAYER_GUID,
             name: "IppLane bypass".into(),
-            weight: IPPLANE_SUBLAYER_WEIGHT,
+            weight: IPPLANE_SUBLAYER_WEIGHT + 1, // what Windows does when 0x8000 is taken
         });
         let r = analyze(&s, &specs);
         assert_eq!(r.verdict, Verdict::Pass, "{}", r.render());
         assert!(r.render().contains("1 BLOCK khóa làn"));
+        assert!(r.render().contains("0x8001"));
 
         s.filters.remove(0);
         let r = analyze(&s, &specs);
