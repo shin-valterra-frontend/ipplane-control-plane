@@ -13,7 +13,7 @@ Control plane quản trị hạ tầng mạng nội bộ (Rust, Windows 11 prima
 - Mỗi tài khoản đang chạy có một cổng riêng `127.0.0.1:<cổng>`, nhận SOCKS5 (không mật khẩu) và HTTP proxy (CONNECT hoặc URL `http://`).
 - Dải cổng: **17080 đến 19079**. Tài khoản đầu tiên thường là 17080, tài khoản sau lấy cổng trống kế tiếp; cổng đã cấp được nhớ trong `state/ports.json` để không phải sửa lại trình duyệt.
 - Chỉ mở trên máy này (loopback), chỉ cho tài khoản ACTIVE có proxy. Tài khoản mẫu, bị loại hoặc chưa có proxy thì không có cổng.
-- Xem cổng: `ipplane run` in dòng `INFO local <tài khoản> -> 127.0.0.1:<cổng>`, app hiện trong chi tiết tài khoản.
+- Xem cổng: file `state/ports.json`, hoặc dòng `INFO local <tài khoản> -> 127.0.0.1:<cổng>` khi chạy `ipplane run`. App chưa hiện số cổng.
 - Proxy chết thì cổng trả lỗi, không bao giờ tự đi thẳng. Nhưng trình duyệt **quên trỏ vào cổng** vẫn đi thẳng qua TCP IPv4 (xem `debt-after-p1.md`).
 - Hai chiều đều bật `TCP_NODELAY` và keepalive: im lặng 60 giây thì thăm dò, mỗi 15 giây một lần, bỏ sau 8 lần không trả lời (khoảng 3 phút).
 
