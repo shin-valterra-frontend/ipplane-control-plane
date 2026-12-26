@@ -19,6 +19,7 @@ parking_lot        = "0.12"
 regex              = "1"
 maxminddb          = "0.34"
 ureq               = { version = "2", default-features = false, features = ["tls"] }
+socket2            = { version = "0.6", features = ["all"] }
 proptest           = "1"
 tempfile           = "3"
 toml               = "0.8"

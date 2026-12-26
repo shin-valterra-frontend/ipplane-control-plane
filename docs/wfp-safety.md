@@ -1,9 +1,30 @@
-# WFP safety notes (read before touching #8 Kill Switch)
+# WFP safety notes (read before touching any filter)
 
 ## What IppLane installs today
-- Only **PERMIT** filters, in one IppLane sublayer, created through a **dynamic** WFP session.
-- Dynamic session = Windows deletes the sublayer and every filter in it when the session handle closes or the process dies. Nothing survives a crash; nothing needs cleanup after a normal exit.
-- `WfpEngine::install` refuses: static sessions, a second call on one session, and a sublayer already owned by another session.
+All filters live in **one IppLane sublayer**, created through a **dynamic** WFP session, on the four ALE authorization layers (connect / accept, V4 / V6).
+
+| Filters | Action | Weight | Present |
+| --- | --- | --- | --- |
+| Control bypass: the LAN and Tailscale ranges of `policy.toml` | PERMIT, soft | 15 | while the fleet is ON |
+| Media bypass: the SRT/RTMP ports of `policy.toml` | PERMIT, soft | 14 | while the fleet is ON |
+| Leak guard, LAN carve-out for the listed browsers | PERMIT, soft | 15 | while ON, if a listed browser is installed |
+| Leak guard: UDP over IPv4 and everything over IPv6 of those browsers, loopback excepted | BLOCK | 4 | same |
+| Lane lock: the proxy IP and port of one account that is failed over, quarantined or EXCLUDED | BLOCK | 4 | until that lane is released |
+
+- **There is no global BLOCK.** A lane lock closes one IP:port. All other traffic, TCP over IPv4 of a browser without a proxy included, is not touched.
+- **Every PERMIT is soft**: `FWPM_FILTER_FLAG_CLEAR_ACTION_RIGHT` is not set anywhere. A BLOCK of another product in its own sublayer still wins.
+- Dynamic session = Windows deletes the sublayer and every filter in it when the session handle closes or the process dies. Nothing survives a crash, and nothing protects after one either: lane locks and the leak guard are gone until the engine is back.
+- A dead-man lease removes everything if the control loop stops renewing it.
+- The encrypted outer traffic of Tailscale (public addresses) is **not** covered by the bypass; only the addresses inside the tailnet are.
+- Refused by the code: static sessions, a second `install` on one session, a sublayer owned by another session, a BLOCK without the bypass PERMITs or as heavy as they are, a wide BLOCK without named programs, and any BLOCK naming Tailscale, OBS/SRT or IppLane.
+
+## How filters change
+- Blocking or releasing any number of lanes is **one transaction** (`WfpEngine::replace`). Accounts that fail in the same round, retries of failed locks, EXCLUDED lanes at start and all releases at shutdown go together.
+- Only the **difference** is written. A PERMIT that stays keeps its filter id and is never deleted and re-added. (Before this, one lane change rewrote all filters. That was already atomic, so there was no moment without PERMITs, but Windows had to process every filter again.)
+- Any error, the commit included, **aborts**: the previous filters stay in force, none of the new ones appear.
+- If a batch is refused, the fleet retries lane by lane, so one bad lane cannot leave the others open. Failed lanes are logged and retried on the next tick.
+- If the installed filters are not the ones this session remembers (an external cleanup, for example), the whole set is rebuilt in one transaction.
+- Not batched: separate commands typed or sent by the GUI, such as re-isolating accounts after an engine restart. Each is its own small transaction.
 
 ## How WFP arbitrates (why PERMIT is not a guarantee)
 1. A connection is evaluated at a **layer** (here ALE connect / accept, V4 and V6).
@@ -15,14 +36,14 @@
 Consequences:
 - IppLane's PERMITs cannot cut connectivity (they only say "this sublayer has no objection").
 - They also **cannot rescue** traffic that Windows Defender Firewall, another VPN, or endpoint software blocks in its own sublayer. "Bypass" means "IppLane will not block this", not "this will connect".
-- Hence #8 Kill Switch must put its BLOCK filters in the **IppLane sublayer** and rely on IppLane PERMITs (higher weight, same sublayer) to carve out Control and Media. Never put a Kill Switch BLOCK in a different sublayer than the PERMITs, or the PERMITs stop protecting Tailscale/LAN/media.
+- Hence every IppLane BLOCK sits in the **IppLane sublayer** and relies on IppLane PERMITs (higher weight, same sublayer) to carve out Control and Media. Never put a BLOCK in a different sublayer than the PERMITs, or the PERMITs stop protecting Tailscale/LAN/media.
 
-## Rules for #8
-1. BLOCK filters live in the same dynamic session and the same sublayer as the PERMIT bypass rules, with strictly lower weight than every PERMIT (PERMIT weights are 15 control / 14 media; Account blocks must use ≤ 8).
-2. Install PERMITs and BLOCKs in **one transaction**, PERMITs first; abort on any error so a half-installed Kill Switch is impossible.
+## Rules for every BLOCK (#8 lane lock, leak guard)
+1. BLOCK filters live in the same dynamic session and the same sublayer as the PERMIT bypass rules, with strictly lower weight than every PERMIT (PERMIT weights are 15 control / 14 media; Account blocks use 4 and must stay ≤ 8).
+2. Change PERMITs and BLOCKs in **one transaction**; abort on any error so a half-installed Kill Switch is impossible.
 3. Never install BLOCK before the dynamic session is confirmed open.
-4. `--wfp-cleanup --force` removes PERMITs of a live instance; once BLOCKs exist this can cut Tailscale/LAN, so cleanup must remove BLOCKs and PERMITs together (it already deletes the whole sublayer in one transaction).
-5. Real-traffic checks (loopback) must pass in CI before any BLOCK ships.
+4. `--wfp-cleanup --force` removes PERMITs of a live instance; it deletes the whole sublayer, BLOCKs and PERMITs together, in one transaction, so a BLOCK is never left without its PERMITs.
+5. Real-traffic checks must pass in CI before any BLOCK ships. Windows drops blocked UDP silently (`send` still succeeds), so judge UDP by a missing answer; a blocked TCP connect fails with 10013.
 
 ## Emergency recovery
 - Stop the IppLane process: dynamic session closes, all IppLane filters vanish.

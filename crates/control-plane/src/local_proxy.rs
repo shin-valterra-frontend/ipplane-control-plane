@@ -107,6 +107,25 @@ fn err(m: impl Into<String>) -> io::Error {
     io::Error::other(m.into())
 }
 
+/// Quiet time before the first keepalive probe, time between probes, and how many may go
+/// unanswered. A connection is given up after about 3 minutes without a sign of life: long enough
+/// for a phone to change cells or cross a dead spot, short enough to keep the NAT entries of
+/// mobile networks (minutes) alive.
+const KEEPALIVE_IDLE: Duration = Duration::from_secs(60);
+const KEEPALIVE_EVERY: Duration = Duration::from_secs(15);
+const KEEPALIVE_TRIES: u32 = 8;
+
+/// Send small writes at once and notice a peer that vanished. Best effort: a socket that refuses
+/// an option still carries traffic.
+fn tune(s: &TcpStream) {
+    let _ = s.set_nodelay(true);
+    let probes = socket2::TcpKeepalive::new()
+        .with_time(KEEPALIVE_IDLE)
+        .with_interval(KEEPALIVE_EVERY)
+        .with_retries(KEEPALIVE_TRIES);
+    let _ = socket2::SockRef::from(s).set_tcp_keepalive(&probes);
+}
+
 /// Whose fault it is that a tunnel could not be opened.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Cause {
@@ -189,6 +208,7 @@ pub fn open_via(
 ) -> Result<TcpStream, OpenError> {
     let mut s = TcpStream::connect_timeout(&SocketAddr::new(up.ip, up.port), timeout)
         .and_then(|s| {
+            tune(&s);
             s.set_read_timeout(Some(timeout))?;
             s.set_write_timeout(Some(timeout))?;
             Ok(s)
@@ -501,6 +521,14 @@ fn handle(mut c: TcpStream, up: &Upstream, report: &dyn Fn(Signal)) -> io::Resul
 /// Told about every connection result that says something about the upstream proxy.
 pub type Report = Arc<dyn Fn(Signal) + Send + Sync>;
 
+/// A client socket ready to be served.
+fn accepted(c: TcpStream) -> TcpStream {
+    // an accepted socket inherits the listener's non-blocking mode on Windows
+    let _ = c.set_nonblocking(false);
+    tune(&c);
+    c
+}
+
 /// One running local gateway for one account.
 pub struct Forwarder {
     port: u16,
@@ -533,8 +561,7 @@ impl Forwarder {
             while !stop2.load(Ordering::Relaxed) {
                 match l.accept() {
                     Ok((c, _)) => {
-                        // an accepted socket inherits the listener's non-blocking mode on Windows
-                        let _ = c.set_nonblocking(false);
+                        let c = accepted(c);
                         let up = up2.lock().map(|g| g.clone());
                         if let Ok(up) = up {
                             let report = report.clone();
@@ -1059,6 +1086,33 @@ mod tests {
             Duration::from_secs(1)
         )
         .is_ok());
+    }
+
+    fn assert_tuned(s: &TcpStream) {
+        assert!(s.nodelay().unwrap(), "no Nagle delay");
+        let o = socket2::SockRef::from(s);
+        assert!(o.keepalive().unwrap());
+        #[cfg(unix)]
+        assert_eq!(
+            (
+                o.tcp_keepalive_time().unwrap(),
+                o.tcp_keepalive_interval().unwrap(),
+                o.tcp_keepalive_retries().unwrap()
+            ),
+            (KEEPALIVE_IDLE, KEEPALIVE_EVERY, KEEPALIVE_TRIES)
+        );
+    }
+
+    #[test]
+    fn both_sides_of_the_gateway_send_at_once_and_probe_a_silent_peer() {
+        let (p, _) = upstream_server("socks5", false);
+        let t = Duration::from_secs(2);
+        assert_tuned(&open_via(&up("socks5", p, None), "example.test", 443, t).unwrap());
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let _client = TcpStream::connect(l.local_addr().unwrap()).unwrap();
+        assert_tuned(&accepted(l.accept().unwrap().0));
+        // never so eager that a phone changing cells loses its connections
+        assert!(KEEPALIVE_IDLE + KEEPALIVE_EVERY * KEEPALIVE_TRIES >= Duration::from_secs(120));
     }
 
     /// A proxy that reads something, sends `reply` and closes.

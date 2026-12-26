@@ -361,6 +361,74 @@ mod smoke {
         );
     }
 
+    /// Blocking and releasing several lanes: one call, the PERMITs keep their very filters, and
+    /// a call that fails half way changes nothing.
+    #[test]
+    fn several_lanes_change_in_one_transaction_or_not_at_all() {
+        use ipplane_domain::accounts_loader::AccountId;
+        use ipplane_domain::killswitch::LaneBlock;
+        use ipplane_platform::win::wfp::fleet_specs;
+        use std::net::{SocketAddr, TcpListener, TcpStream};
+        use std::time::Duration;
+
+        if !enabled() {
+            return;
+        }
+        let _g = SERIAL
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let doors: Vec<TcpListener> = (0..4)
+            .map(|_| TcpListener::bind("127.0.0.1:0").unwrap())
+            .collect();
+        let addrs: Vec<SocketAddr> = doors.iter().map(|l| l.local_addr().unwrap()).collect();
+        let open = || -> Vec<bool> {
+            addrs
+                .iter()
+                .map(|a| TcpStream::connect_timeout(a, Duration::from_secs(2)).is_ok())
+                .collect()
+        };
+        let lanes: Vec<LaneBlock> = addrs
+            .iter()
+            .enumerate()
+            .map(|(i, a)| LaneBlock {
+                account: AccountId(format!("smoke{i}")),
+                ip: a.ip(),
+                port: a.port(),
+                weight: 4,
+                locked: false,
+            })
+            .collect();
+        // no loopback in this bypass, or its PERMIT would win over the lane BLOCKs
+        let bypass = BypassSet::from_policy(
+            &["100.64.0.0/10".into(), "fd7a:115c:a1e0::/48".into()],
+            &[9000],
+            &[1935],
+        )
+        .unwrap();
+        let none = fleet_specs(&bypass, &[], &[]);
+        let three = fleet_specs(&bypass, &[], &lanes[..3]);
+
+        let engine = WfpEngine::open_dynamic().unwrap();
+        let permits = engine.replace(&none).unwrap();
+        assert_eq!(open(), [true; 4]);
+        let ids = engine.replace(&three).unwrap();
+        assert_eq!(open(), [false, false, false, true]);
+        assert_eq!(ids[..permits.len()], permits, "no PERMIT was touched");
+
+        // The last filter cannot be built (its program does not exist), after the release of the
+        // three lanes and the block of the fourth were already written.
+        let mut broken = fleet_specs(&bypass, &[], &lanes[3..]);
+        let mut last = broken.last().unwrap().clone();
+        last.apps = vec!["C:\\no\\such\\program.exe".into()];
+        broken.push(last);
+        assert!(engine.replace(&broken).is_err());
+        assert_eq!(open(), [false, false, false, true], "nothing half done");
+        assert_eq!(engine.list_ipplane_filters().unwrap().len(), three.len());
+
+        assert_eq!(engine.replace(&none).unwrap(), permits, "released at once");
+        assert_eq!(open(), [true; 4]);
+    }
+
     #[test]
     fn replace_is_refused_on_static_sessions_and_foreign_sublayers() {
         if !enabled() {

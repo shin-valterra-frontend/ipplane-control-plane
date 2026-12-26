@@ -399,6 +399,33 @@ fn guard_specs(apps: &[String]) -> Vec<WfpFilterSpec> {
     permits.into_iter().chain(blocks).collect()
 }
 
+/// The smallest change that turns the installed filters into the wanted ones.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Swap {
+    /// Ids of installed filters that are no longer wanted.
+    pub delete: Vec<u64>,
+    /// One entry per wanted filter: the id it already has, or `None` when it must be added.
+    pub keep: Vec<Option<u64>>,
+}
+
+/// Compare `live` with `want`. Filters that stay are never touched, so blocking a lane leaves the
+/// Tailscale, LAN and media PERMITs alone.
+#[must_use]
+pub fn plan_swap(live: &[(u64, WfpFilterSpec)], want: &[WfpFilterSpec]) -> Swap {
+    let mut left: Vec<&(u64, WfpFilterSpec)> = live.iter().collect();
+    let keep = want
+        .iter()
+        .map(|w| {
+            let at = left.iter().position(|(_, have)| have == w)?;
+            Some(left.remove(at).0)
+        })
+        .collect();
+    Swap {
+        delete: left.into_iter().map(|(id, _)| *id).collect(),
+        keep,
+    }
+}
+
 /// Recover the rule a filter name was built from; `None` for filters IppLane does not own.
 #[must_use]
 pub fn rule_of(name: &str) -> Option<RuleDescriptor> {
@@ -471,8 +498,9 @@ mod sys {
     use windows::Win32::System::Rpc::RPC_C_AUTHN_WINNT;
 
     use super::{
-        rules_from_names, v4_mask, validate_rails, PortSide, WfpAction, WfpFilterSpec, WfpLayer,
-        WfpMatch, IPPLANE_SUBLAYER_GUID, IPPLANE_SUBLAYER_WEIGHT, LAN_V4, LAN_V6,
+        plan_swap, rules_from_names, v4_mask, validate_rails, PortSide, Swap, WfpAction,
+        WfpFilterSpec, WfpLayer, WfpMatch, IPPLANE_SUBLAYER_GUID, IPPLANE_SUBLAYER_WEIGHT, LAN_V4,
+        LAN_V6,
     };
     use crate::win::conflict::{
         complement, v4_range, v6_range, Cond, Field, FilterAction, InstalledFilter, Provider,
@@ -714,6 +742,8 @@ mod sys {
         /// WFP ids of the guarded programs. Kept, because a browser update may have its file
         /// missing for a moment, and that must not make a lane block fail.
         app_ids: RefCell<HashMap<String, Vec<u8>>>,
+        /// What this session installed last, by filter id.
+        live: RefCell<Vec<(u64, WfpFilterSpec)>>,
     }
 
     // SAFETY: a WFP engine handle is a process-wide RPC binding usable from any thread; moving the
@@ -749,7 +779,34 @@ mod sys {
                 dynamic: flags & FWPM_SESSION_FLAG_DYNAMIC != 0,
                 installed: AtomicBool::new(false),
                 app_ids: RefCell::default(),
+                live: RefCell::default(),
             })
+        }
+
+        /// Run `f` in one WFP transaction: everything it did takes effect at once, or, after any
+        /// error (the commit included), nothing.
+        fn transaction<T>(&self, f: impl FnOnce() -> Result<T, WfpError>) -> Result<T, WfpError> {
+            // SAFETY: valid engine handle owned by `self`.
+            check("FwpmTransactionBegin0", unsafe {
+                FwpmTransactionBegin0(self.handle, 0)
+            })?;
+            let r = f().and_then(|v| {
+                // SAFETY: valid engine handle with an open transaction.
+                check("FwpmTransactionCommit0", unsafe {
+                    FwpmTransactionCommit0(self.handle)
+                })
+                .map(|()| v)
+            });
+            if r.is_err() {
+                // SAFETY: valid engine handle; aborting a transaction that a failed commit already
+                // ended is a harmless error, and the original error is the one to report.
+                let _ = unsafe { FwpmTransactionAbort0(self.handle) };
+            }
+            r
+        }
+
+        fn remember(&self, ids: &[u64], specs: &[WfpFilterSpec]) {
+            *self.live.borrow_mut() = ids.iter().copied().zip(specs.iter().cloned()).collect();
         }
 
         /// Open a dynamic session: every object it creates is deleted when it closes or the
@@ -785,33 +842,15 @@ mod sys {
             if self.installed.swap(true, Ordering::SeqCst) {
                 return Err(refused("second install on the same session"));
             }
-            let r = self.install_txn(specs);
-            if r.is_err() {
-                self.installed.store(false, Ordering::SeqCst);
+            let r: Result<Vec<u64>, WfpError> = self.transaction(|| {
+                self.add_sublayer()?;
+                specs.iter().map(|s| self.add_filter(s)).collect()
+            });
+            match &r {
+                Ok(ids) => self.remember(ids, specs),
+                Err(_) => self.installed.store(false, Ordering::SeqCst),
             }
             r
-        }
-
-        fn install_txn(&self, specs: &[WfpFilterSpec]) -> Result<Vec<u64>, WfpError> {
-            // SAFETY: valid engine handle owned by `self`.
-            check("FwpmTransactionBegin0", unsafe {
-                FwpmTransactionBegin0(self.handle, 0)
-            })?;
-            match self.install_in_txn(specs) {
-                Ok(ids) => {
-                    // SAFETY: valid engine handle with an open transaction.
-                    check("FwpmTransactionCommit0", unsafe {
-                        FwpmTransactionCommit0(self.handle)
-                    })?;
-                    Ok(ids)
-                }
-                Err(e) => {
-                    // SAFETY: valid engine handle with an open transaction; abort result is
-                    // irrelevant because the original error is reported.
-                    let _ = unsafe { FwpmTransactionAbort0(self.handle) };
-                    Err(e)
-                }
-            }
         }
 
         fn add_sublayer_code(&self) -> u32 {
@@ -849,14 +888,10 @@ mod sys {
             check("FwpmSubLayerAdd0", code)
         }
 
-        fn install_in_txn(&self, specs: &[WfpFilterSpec]) -> Result<Vec<u64>, WfpError> {
-            self.add_sublayer()?;
-            specs.iter().map(|s| self.add_filter(s)).collect()
-        }
-
-        /// Atomically replace this session's whole IppLane filter set with `specs`: the old filters
-        /// are deleted and the new ones added in one transaction, so a bypass PERMIT is never
-        /// absent while a lane is being blocked or released. The first call creates the sublayer;
+        /// Make `specs` this session's IppLane filter set, in one transaction. Only the difference
+        /// is written: a filter that stays keeps its id and is never touched, so blocking or
+        /// releasing any number of lanes leaves the bypass PERMITs alone. If somebody else changed
+        /// our filters meanwhile, the whole set is rebuilt. The first call creates the sublayer;
         /// it is refused on a static session, for a rail violation, or when another session owns
         /// the sublayer.
         ///
@@ -869,25 +904,10 @@ mod sys {
             }
             validate_rails(specs).map_err(|e| refused(e.op()))?;
             let owner = self.installed.load(Ordering::SeqCst);
-            // SAFETY: valid engine handle owned by `self`.
-            check("FwpmTransactionBegin0", unsafe {
-                FwpmTransactionBegin0(self.handle, 0)
-            })?;
-            match self.replace_in_txn(specs, owner) {
-                Ok(ids) => {
-                    // SAFETY: valid engine handle with an open transaction.
-                    check("FwpmTransactionCommit0", unsafe {
-                        FwpmTransactionCommit0(self.handle)
-                    })?;
-                    self.installed.store(true, Ordering::SeqCst);
-                    Ok(ids)
-                }
-                Err(e) => {
-                    // SAFETY: valid engine handle with an open transaction; the original error wins.
-                    let _ = unsafe { FwpmTransactionAbort0(self.handle) };
-                    Err(e)
-                }
-            }
+            let ids = self.transaction(|| self.replace_in_txn(specs, owner))?;
+            self.installed.store(true, Ordering::SeqCst);
+            self.remember(&ids, specs);
+            Ok(ids)
         }
 
         fn replace_in_txn(
@@ -895,19 +915,41 @@ mod sys {
             specs: &[WfpFilterSpec],
             owner: bool,
         ) -> Result<Vec<u64>, WfpError> {
-            if owner {
-                for (id, _) in self.list_ipplane_filters()? {
-                    // SAFETY: valid engine handle; `id` came from enumeration in this transaction.
-                    let code = unsafe { FwpmFilterDeleteById0(self.handle, id) };
-                    if code != FWP_E_NOT_FOUND {
-                        check("FwpmFilterDeleteById0", code)?;
+            let swap = if owner {
+                let mut found: Vec<u64> = self
+                    .list_ipplane_filters()?
+                    .into_iter()
+                    .map(|(id, _)| id)
+                    .collect();
+                let live = self.live.borrow();
+                let mut ours: Vec<u64> = live.iter().map(|(id, _)| *id).collect();
+                found.sort_unstable();
+                ours.sort_unstable();
+                self.ensure_sublayer()?;
+                if found == ours {
+                    plan_swap(&live, specs)
+                } else {
+                    Swap {
+                        delete: found,
+                        keep: vec![None; specs.len()],
                     }
                 }
-                self.ensure_sublayer()?;
             } else {
                 self.add_sublayer()?;
+                plan_swap(&[], specs)
+            };
+            for id in swap.delete {
+                // SAFETY: valid engine handle; `id` came from enumeration in this transaction.
+                let code = unsafe { FwpmFilterDeleteById0(self.handle, id) };
+                if code != FWP_E_NOT_FOUND {
+                    check("FwpmFilterDeleteById0", code)?;
+                }
             }
-            specs.iter().map(|s| self.add_filter(s)).collect()
+            specs
+                .iter()
+                .zip(swap.keep)
+                .map(|(s, kept)| kept.map_or_else(|| self.add_filter(s), Ok))
+                .collect()
         }
 
         /// The id WFP uses for the program at `path`; the file must exist the first time.
@@ -1273,25 +1315,10 @@ mod sys {
         /// # Errors
         /// [`WfpError`] if enumeration or deletion fails.
         pub fn remove_all_ipplane(&self) -> Result<usize, WfpError> {
-            // SAFETY: valid engine handle owned by `self`.
-            check("FwpmTransactionBegin0", unsafe {
-                FwpmTransactionBegin0(self.handle, 0)
-            })?;
-            match self.remove_all_txn() {
-                Ok(n) => {
-                    // SAFETY: valid engine handle with an open transaction.
-                    check("FwpmTransactionCommit0", unsafe {
-                        FwpmTransactionCommit0(self.handle)
-                    })?;
-                    self.installed.store(false, Ordering::SeqCst);
-                    Ok(n)
-                }
-                Err(e) => {
-                    // SAFETY: valid engine handle with an open transaction; the original error wins.
-                    let _ = unsafe { FwpmTransactionAbort0(self.handle) };
-                    Err(e)
-                }
-            }
+            let n = self.transaction(|| self.remove_all_txn())?;
+            self.installed.store(false, Ordering::SeqCst);
+            self.live.borrow_mut().clear();
+            Ok(n)
         }
 
         fn remove_all_txn(&self) -> Result<usize, WfpError> {
@@ -1762,6 +1789,49 @@ mod tests {
             .iter()
             .filter(|s| s.action == WfpAction::Block)
             .all(|s| s.weight < 8));
+    }
+
+    fn numbered(specs: &[WfpFilterSpec]) -> Vec<(u64, WfpFilterSpec)> {
+        (1..).zip(specs.iter().cloned()).collect()
+    }
+
+    #[test]
+    fn a_swap_touches_only_the_lanes_that_change() {
+        let bypass = bypass_v6();
+        let blocks = lane_plan().blocks;
+        let (one, all) = (
+            fleet_specs(&bypass, &[], &blocks[..1]),
+            fleet_specs(&bypass, &[], &blocks),
+        );
+        assert!(all.len() > one.len(), "the plan has several lanes");
+
+        let up = plan_swap(&numbered(&one), &all);
+        assert!(
+            up.delete.is_empty(),
+            "nothing goes away when lanes are added"
+        );
+        let added = up.keep.iter().filter(|k| k.is_none()).count();
+        assert_eq!(added, all.len() - one.len());
+
+        let down = plan_swap(&numbered(&all), &one);
+        assert!(down.keep.iter().all(Option::is_some), "nothing is re-added");
+        assert_eq!(down.delete.len(), all.len() - one.len());
+        for id in down.delete {
+            assert_eq!(all[id as usize - 1].action, WfpAction::Block);
+        }
+
+        let same = plan_swap(&numbered(&all), &all);
+        assert!(same.delete.is_empty() && same.keep.iter().all(Option::is_some));
+    }
+
+    #[test]
+    fn a_swap_counts_equal_filters_one_by_one() {
+        let f = filter_specs(&bypass_v6())[0].clone();
+        let two = [f.clone(), f.clone()];
+        let s = plan_swap(&numbered(&two), std::slice::from_ref(&f));
+        assert_eq!((s.delete, s.keep), (vec![2], vec![Some(1)]));
+        let s = plan_swap(&numbered(&[f]), &two);
+        assert_eq!((s.delete, s.keep), (vec![], vec![Some(1), None]));
     }
 
     #[test]

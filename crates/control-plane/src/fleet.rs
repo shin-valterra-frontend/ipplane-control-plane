@@ -105,6 +105,15 @@ pub trait FleetBackend {
     /// # Errors
     /// A message describing why the block could not be removed.
     fn release_lane(&mut self, account: &AccountId) -> Result<(), String>;
+    /// Block the lanes `add` and release those of `remove` in one step. Backends with
+    /// transactions do all of it or nothing; this default goes lane by lane.
+    ///
+    /// # Errors
+    /// A message describing why the lanes could not be changed.
+    fn update_lanes(&mut self, add: &[LaneBlock], remove: &[AccountId]) -> Result<(), String> {
+        remove.iter().try_for_each(|a| self.release_lane(a))?;
+        add.iter().try_for_each(|b| self.kill_lane(b))
+    }
     /// Remove every IppLane rule, bypass included.
     ///
     /// # Errors
@@ -388,6 +397,33 @@ pub struct GroupRow {
     pub dead: u32,
 }
 
+fn lane_block(who: &AccountId, lane: &Lane, locked: bool) -> LaneBlock {
+    LaneBlock {
+        account: who.clone(),
+        ip: lane.ip,
+        port: lane.port,
+        weight: LANE_BLOCK_WEIGHT,
+        locked,
+    }
+}
+
+/// `push` all items at once; when that fails and there are several, one by one. One result each.
+fn in_one_push<T>(
+    items: &[T],
+    mut push: impl FnMut(&[T]) -> Result<(), String>,
+) -> Vec<Result<(), String>> {
+    if items.is_empty() {
+        return Vec::new();
+    }
+    match push(items) {
+        Err(_) if items.len() > 1 => items
+            .iter()
+            .map(|i| push(std::slice::from_ref(i)))
+            .collect(),
+        r => vec![r; items.len()],
+    }
+}
+
 /// Whether the browsers are kept from going around their local proxy port.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LeakGuard {
@@ -427,6 +463,8 @@ pub struct Fleet<B: FleetBackend> {
     health: HealthGate,
     /// ACTIVE accounts whose local port could not be opened: useless until fixed.
     portless: Vec<AccountId>,
+    /// Isolated, lane not blocked yet; empty between calls.
+    to_block: Vec<AccountId>,
     /// Isolated by [`Fleet::on_health`], not yet returned by [`Fleet::pump_health`].
     isolated: Vec<(AccountId, SessionState)>,
 }
@@ -477,6 +515,7 @@ impl<B: FleetBackend> Fleet<B> {
             leak_guard: LeakGuard::Off("chưa bật".into()),
             health: HealthGate::default(),
             portless: Vec::new(),
+            to_block: Vec::new(),
             isolated: Vec::new(),
         };
         fleet.journal_append("fleet.start", serde_json_value(fleet.plan.entries.len()))?;
@@ -541,6 +580,15 @@ impl<B: FleetBackend> Fleet<B> {
     /// # Errors
     /// [`FleetError::UnknownAccount`], or [`FleetError::Journal`] if the journal cannot be written.
     pub fn on_signal(&mut self, who: &AccountId, signal: &Signal) -> Result<(), FleetError> {
+        if self.apply_signal(who, signal)? {
+            self.kill_lanes_if_configured(std::slice::from_ref(who))?;
+        }
+        Ok(())
+    }
+
+    /// The state change of [`on_signal`](Self::on_signal) without touching the lane. Returns
+    /// whether the state changed, in which case the caller owes the lane a kill.
+    fn apply_signal(&mut self, who: &AccountId, signal: &Signal) -> Result<bool, FleetError> {
         let now = self.now();
         self.guard.maybe_recover(now);
         let (account, asn) = {
@@ -556,12 +604,12 @@ impl<B: FleetBackend> Fleet<B> {
                 who.0,
                 self.guard.current_brake()
             ));
-            return Ok(());
+            return Ok(false);
         }
         let old = self.state[who].session;
         let new = next_state_for(&account, old, signal);
         if new == old {
-            return Ok(());
+            return Ok(false);
         }
         self.log.push(format!("{}: {old:?} -> {new:?}", who.0));
         if let Some(st) = self.state.get_mut(who) {
@@ -570,9 +618,8 @@ impl<B: FleetBackend> Fleet<B> {
             st.probation = None;
             st.release_pending = false;
         }
-        self.kill_lane_if_configured(who)?;
         self.update_pause();
-        Ok(())
+        Ok(true)
     }
 
     /// Feed one result of real traffic or of a proxy check. Unlike [`on_signal`](Self::on_signal)
@@ -581,6 +628,11 @@ impl<B: FleetBackend> Fleet<B> {
     /// # Errors
     /// [`FleetError::UnknownAccount`], or [`FleetError::Journal`] if the journal cannot be written.
     pub fn on_health(&mut self, who: &AccountId, signal: &Signal) -> Result<(), FleetError> {
+        let r = self.weigh(who, signal);
+        self.block_isolated().and(r)
+    }
+
+    fn weigh(&mut self, who: &AccountId, signal: &Signal) -> Result<(), FleetError> {
         self.entry(who)?;
         if !self.in_service(who) {
             return Ok(()); // already isolated, or never started
@@ -614,15 +666,23 @@ impl<B: FleetBackend> Fleet<B> {
                 .is_ok_and(|e| matches!(e.state, PlanState::Active))
     }
 
-    /// [`on_signal`](Self::on_signal), remembering an account it took out of service.
+    /// Apply `signal`, remembering an account it took out of service. Its lane is blocked by the
+    /// next [`block_isolated`](Self::block_isolated), together with the others.
     fn isolate_if_down(&mut self, who: &AccountId, signal: &Signal) -> Result<(), FleetError> {
-        let r = self.on_signal(who, signal);
+        self.apply_signal(who, signal)?;
         let now = self.state[who].session;
         if matches!(now, SessionState::Failover | SessionState::Quarantined) {
             self.health.forget(who);
+            self.to_block.push(who.clone());
             self.isolated.push((who.clone(), now));
         }
-        r
+        Ok(())
+    }
+
+    /// Block the lanes of all accounts isolated since the last call, in one push.
+    fn block_isolated(&mut self) -> Result<(), FleetError> {
+        let who = std::mem::take(&mut self.to_block);
+        self.kill_lanes_if_configured(&who)
     }
 
     /// Weigh everything the local gateways reported since the last call. Returns the accounts
@@ -631,17 +691,22 @@ impl<B: FleetBackend> Fleet<B> {
     /// # Errors
     /// [`FleetError::Journal`] if the journal cannot be written.
     pub fn pump_health(&mut self) -> Result<Vec<(AccountId, SessionState)>, FleetError> {
+        let r = self.weigh_all();
+        self.block_isolated().and(r)?;
+        if self.log.len() > LOG_MAX {
+            self.log.drain(..self.log.len() - LOG_MAX / 2);
+        }
+        Ok(std::mem::take(&mut self.isolated))
+    }
+
+    fn weigh_all(&mut self) -> Result<(), FleetError> {
         for who in std::mem::take(&mut self.portless) {
             if self.in_service(&who) {
                 let kind = NetFailKind::Unreachable;
                 self.isolate_if_down(&who, &Signal::NetFail { kind })?;
             }
         }
-        self.weigh_traffic()?;
-        if self.log.len() > LOG_MAX {
-            self.log.drain(..self.log.len() - LOG_MAX / 2);
-        }
-        Ok(std::mem::take(&mut self.isolated))
+        self.weigh_traffic()
     }
 
     fn weigh_traffic(&mut self) -> Result<(), FleetError> {
@@ -651,7 +716,7 @@ impl<B: FleetBackend> Fleet<B> {
             .map(|(g, _)| g.drain())
             .unwrap_or_default();
         for (who, signal) in results {
-            self.on_health(&AccountId(who), &signal)?;
+            self.weigh(&AccountId(who), &signal)?;
         }
         Ok(())
     }
@@ -662,8 +727,8 @@ impl<B: FleetBackend> Fleet<B> {
     /// # Errors
     /// Like [`on_health`](Self::on_health).
     pub fn on_probe(&mut self, who: &AccountId, signal: &Signal) -> Result<(), FleetError> {
-        self.weigh_traffic()?;
-        self.on_health(who, signal)
+        let r = self.weigh_traffic();
+        self.on_health(who, signal).and(r)
     }
 
     /// Record one probation health check for a quarantined or failed-over account.
@@ -733,16 +798,14 @@ impl<B: FleetBackend> Fleet<B> {
             })
             .map(|e| e.id.clone())
             .collect();
-        for who in pending {
-            did = true;
-            self.kill_lane_if_configured(&who)?;
-        }
+        did |= !pending.is_empty();
+        self.kill_lanes_if_configured(&pending)?;
         Ok(did)
     }
 
     /// Release the lane first; only a released (or never blocked) account becomes Active.
     fn try_activate(&mut self, who: &AccountId) -> Result<(), FleetError> {
-        self.release_lane(who)?;
+        self.release_lanes(std::slice::from_ref(who))?;
         let blocked = self.state.get(who).is_some_and(|s| s.blocked);
         if blocked {
             return Ok(());
@@ -766,26 +829,19 @@ impl<B: FleetBackend> Fleet<B> {
             .filter(|e| matches!(e.state, PlanState::Excluded(_)))
             .map(|e| (e.id.clone(), e.lane.clone(), e.locked))
             .collect();
+        let mut blocks = Vec::new();
         for (who, lane, locked) in todo {
-            let Some(lane) = lane else {
-                self.log.push(format!(
+            match lane {
+                Some(lane) => blocks.push(lane_block(&who, &lane, locked)),
+                None => self.log.push(format!(
                     "{}: EXCLUDED nhưng chưa có IP nên không chặn được lưu lượng của nó",
                     who.0
-                ));
-                continue;
-            };
-            let block = LaneBlock {
-                account: who.clone(),
-                ip: lane.ip,
-                port: lane.port,
-                weight: LANE_BLOCK_WEIGHT,
-                locked,
-            };
-            match self.backend.kill_lane(&block) {
+                )),
+            }
+        }
+        for (who, r) in self.block_lanes(&blocks) {
+            match r {
                 Ok(()) => {
-                    if let Some(st) = self.state.get_mut(&who) {
-                        st.blocked = true;
-                    }
                     self.log
                         .push(format!("{}: EXCLUDED, đã chặn cứng lane", who.0));
                     self.journal_append("lane.exclude", serde_json_value(&who.0))?;
@@ -798,61 +854,76 @@ impl<B: FleetBackend> Fleet<B> {
         Ok(())
     }
 
-    fn kill_lane_if_configured(&mut self, who: &AccountId) -> Result<(), FleetError> {
-        let (mode, lane, locked) = {
-            let e = self.entry(who)?;
-            (e.profile.killswitch, e.lane.clone(), e.locked)
-        };
-        if mode == ProfileKillMode::Off || self.state[who].blocked {
-            return Ok(());
-        }
-        let Some(lane) = lane else {
-            self.log
-                .push(format!("{}: no safe lane, account is UNPROTECTED", who.0));
-            return Ok(());
-        };
-        let block = LaneBlock {
-            account: who.clone(),
-            ip: lane.ip,
-            port: lane.port,
-            weight: LANE_BLOCK_WEIGHT,
-            locked,
-        };
-        match self.backend.kill_lane(&block) {
-            Ok(()) => {
-                if let Some(st) = self.state.get_mut(who) {
-                    st.blocked = true;
-                }
-                self.kill_order.push(who.clone());
-                self.journal_append("lane.kill", serde_json_value(&who.0))?;
+    /// Block all of `blocks` in one push. When that fails, one lane at a time: a single lane the
+    /// system refuses must not leave the others open.
+    fn block_lanes(&mut self, blocks: &[LaneBlock]) -> Vec<(AccountId, Result<(), String>)> {
+        let ids: Vec<AccountId> = blocks.iter().map(|b| b.account.clone()).collect();
+        let done = in_one_push(blocks, |b| self.backend.update_lanes(b, &[]));
+        let out: Vec<_> = ids.into_iter().zip(done).collect();
+        for (who, _) in out.iter().filter(|(_, r)| r.is_ok()) {
+            if let Some(st) = self.state.get_mut(who) {
+                st.blocked = true;
             }
-            Err(e) => self.log.push(format!("{}: kill failed: {e}", who.0)),
+        }
+        out
+    }
+
+    fn kill_lanes_if_configured(&mut self, who: &[AccountId]) -> Result<(), FleetError> {
+        let mut blocks: Vec<LaneBlock> = Vec::new();
+        for who in who {
+            let (mode, lane, locked) = {
+                let e = self.entry(who)?;
+                (e.profile.killswitch, e.lane.clone(), e.locked)
+            };
+            if mode == ProfileKillMode::Off || self.state[who].blocked {
+                continue;
+            }
+            match lane {
+                Some(lane) => blocks.push(lane_block(who, &lane, locked)),
+                None => self
+                    .log
+                    .push(format!("{}: no safe lane, account is UNPROTECTED", who.0)),
+            }
+        }
+        for (who, r) in self.block_lanes(&blocks) {
+            match r {
+                Ok(()) => {
+                    self.kill_order.push(who.clone());
+                    self.journal_append("lane.kill", serde_json_value(&who.0))?;
+                }
+                Err(e) => self.log.push(format!("{}: kill failed: {e}", who.0)),
+            }
         }
         Ok(())
     }
 
-    fn release_lane(&mut self, who: &AccountId) -> Result<(), FleetError> {
-        if !self.state.get(who).is_some_and(|s| s.blocked) {
-            return Ok(());
-        }
+    /// Release the lanes of `who` that are blocked, in the given order and in one push.
+    fn release_lanes(&mut self, who: &[AccountId]) -> Result<(), FleetError> {
         // an EXCLUDED account stays blocked until the operator changes the plan
-        if self
-            .plan
-            .entries
+        let todo: Vec<AccountId> = who
             .iter()
-            .any(|e| &e.id == who && matches!(e.state, PlanState::Excluded(_)))
-        {
-            return Ok(());
-        }
-        match self.backend.release_lane(who) {
-            Ok(()) => {
-                if let Some(st) = self.state.get_mut(who) {
-                    st.blocked = false;
+            .filter(|w| self.state.get(w).is_some_and(|s| s.blocked))
+            .filter(|w| {
+                !self
+                    .plan
+                    .entries
+                    .iter()
+                    .any(|e| &e.id == *w && matches!(e.state, PlanState::Excluded(_)))
+            })
+            .cloned()
+            .collect();
+        let done = in_one_push(&todo, |ids| self.backend.update_lanes(&[], ids));
+        for (who, r) in todo.iter().zip(done) {
+            match r {
+                Ok(()) => {
+                    if let Some(st) = self.state.get_mut(who) {
+                        st.blocked = false;
+                    }
+                    self.kill_order.retain(|a| a != who);
+                    self.journal_append("lane.release", serde_json_value(&who.0))?;
                 }
-                self.kill_order.retain(|a| a != who);
-                self.journal_append("lane.release", serde_json_value(&who.0))?;
+                Err(e) => self.log.push(format!("{}: release failed: {e}", who.0)),
             }
-            Err(e) => self.log.push(format!("{}: release failed: {e}", who.0)),
         }
         Ok(())
     }
@@ -1002,7 +1073,7 @@ impl<B: FleetBackend> Fleet<B> {
             if matches!(old_state, PlanState::Excluded(_)) && new_entry.state == PlanState::Active {
                 self.plan.entries[idx].state = PlanState::Active;
             }
-            self.release_lane(who)?;
+            self.release_lanes(std::slice::from_ref(who))?;
             if self.state.get(who).is_some_and(|s| s.blocked) {
                 self.plan.entries[idx].state = old_state;
                 return Err(FleetError::Backend(format!(
@@ -1019,7 +1090,7 @@ impl<B: FleetBackend> Fleet<B> {
             SessionState::Failover | SessionState::Quarantined
         );
         if dead {
-            self.kill_lane_if_configured(who)?;
+            self.kill_lanes_if_configured(std::slice::from_ref(who))?;
         }
         let lane = self.plan.entries[idx]
             .lane
@@ -1194,9 +1265,8 @@ impl<B: FleetBackend> Fleet<B> {
         if let Some((g, _)) = self.gateway.as_mut() {
             g.stop_all();
         }
-        for who in self.kill_order.clone().into_iter().rev() {
-            self.release_lane(&who)?;
-        }
+        let newest_first: Vec<AccountId> = self.kill_order.iter().rev().cloned().collect();
+        self.release_lanes(&newest_first)?;
         self.backend.remove_all().map_err(FleetError::Backend)?;
         self.journal_append("fleet.shutdown", serde_json::Value::Null)?;
         Ok(())
@@ -1237,6 +1307,8 @@ mod tests {
         fail_release: Arc<Mutex<Vec<String>>>,
         expired: Arc<Mutex<bool>>,
         fail_guard: Arc<Mutex<bool>>,
+        /// Number of lane changes pushed to the system, whatever their size.
+        pushes: Arc<Mutex<usize>>,
     }
 
     impl Fake {
@@ -1246,6 +1318,19 @@ mod tests {
     }
 
     impl FleetBackend for Fake {
+        fn update_lanes(&mut self, add: &[LaneBlock], remove: &[AccountId]) -> Result<(), String> {
+            *self.pushes.lock().unwrap() += 1;
+            let bad = self.fail_kill.lock().unwrap().clone();
+            if add.iter().any(|b| bad.contains(&b.account.0)) {
+                return Err("boom".into());
+            }
+            let bad = self.fail_release.lock().unwrap().clone();
+            if remove.iter().any(|a| bad.contains(&a.0)) {
+                return Err("release boom".into());
+            }
+            remove.iter().try_for_each(|a| self.release_lane(a))?;
+            add.iter().try_for_each(|b| self.kill_lane(b))
+        }
         fn install_bypass(&mut self, bypass: &BypassSet) -> Result<(), String> {
             self.events
                 .lock()
@@ -1509,6 +1594,64 @@ mod tests {
             .is_err(),
             "closed after shutdown"
         );
+    }
+
+    // ---------- lanes in batches ----------
+
+    fn ids(fleet: &Fleet<Fake>) -> Vec<String> {
+        fleet.status().into_iter().map(|r| r.account.0).collect()
+    }
+
+    fn blocked(fleet: &Fleet<Fake>) -> usize {
+        fleet.status().iter().filter(|r| r.lane_blocked).count()
+    }
+
+    #[test]
+    fn accounts_that_fail_together_are_blocked_in_one_push() {
+        let (mut fleet, fake, _) = running();
+        fleet.portless = ids(&fleet)[1..4].iter().map(|a| id(a)).collect();
+        assert_eq!(fleet.pump_health().unwrap().len(), 3);
+        assert_eq!(blocked(&fleet), 3);
+        assert_eq!(*fake.pushes.lock().unwrap(), 1);
+    }
+
+    #[test]
+    fn failed_blocks_are_retried_together_and_released_together() {
+        let (mut fleet, fake, _) = running();
+        let all = ids(&fleet);
+        *fake.fail_kill.lock().unwrap() = all.clone();
+        for a in &all[..3] {
+            fleet.on_signal(&id(a), &netfail()).unwrap();
+        }
+        assert_eq!(blocked(&fleet), 0);
+        fake.fail_kill.lock().unwrap().clear();
+        *fake.pushes.lock().unwrap() = 0;
+        assert!(fleet.reconcile().unwrap());
+        assert_eq!((blocked(&fleet), *fake.pushes.lock().unwrap()), (3, 1));
+        fleet.shutdown().unwrap();
+        assert_eq!((blocked(&fleet), *fake.pushes.lock().unwrap()), (0, 2));
+    }
+
+    #[test]
+    fn one_lane_that_cannot_be_blocked_does_not_open_the_others() {
+        let (mut fleet, fake, _) = running();
+        let all = ids(&fleet);
+        *fake.fail_kill.lock().unwrap() = vec![all[2].clone()];
+        fleet.portless = all[1..4].iter().map(|a| id(a)).collect();
+        fleet.pump_health().unwrap();
+        let rows = fleet.status();
+        assert!(row(&rows, &all[1]).lane_blocked && row(&rows, &all[3]).lane_blocked);
+        assert!(!row(&rows, &all[2]).lane_blocked);
+        assert!(fleet.log().iter().any(|l| l.contains("kill failed: boom")));
+    }
+
+    #[test]
+    fn excluded_lanes_are_blocked_in_one_push() {
+        let y = yaml_with("  - {id: p1, region: Us, locked_region: false, asn: 3, proxy_url: \"socks5://h3.example:1080\", exclude: true}\n  - {id: p2, region: Us, locked_region: false, asn: 4, proxy_url: \"socks5://h4.example:1080\", exclude: true}\n");
+        let plan = FleetPlan::build(&config(&y)).unwrap();
+        let fake = Fake::default();
+        let fleet = Fleet::start(plan, fake.clone(), Arc::new(ManualClock::new(1)), None).unwrap();
+        assert_eq!((blocked(&fleet), *fake.pushes.lock().unwrap()), (2, 1));
     }
 
     // ---------- health of real traffic ----------
@@ -2322,17 +2465,21 @@ mod windows_backend {
             self.push()
         }
 
+        fn update_lanes(&mut self, add: &[LaneBlock], remove: &[AccountId]) -> Result<(), String> {
+            let before = self.blocks.clone();
+            self.blocks.retain(|b| {
+                !remove.contains(&b.account) && !add.iter().any(|a| a.account == b.account)
+            });
+            self.blocks.extend_from_slice(add);
+            self.push().inspect_err(|_| self.blocks = before)
+        }
+
         fn kill_lane(&mut self, block: &LaneBlock) -> Result<(), String> {
-            self.blocks.retain(|b| b.account != block.account);
-            self.blocks.push(block.clone());
-            self.push()
-                .inspect_err(|_| self.blocks.retain(|b| b.account != block.account))
+            self.update_lanes(std::slice::from_ref(block), &[])
         }
 
         fn release_lane(&mut self, account: &AccountId) -> Result<(), String> {
-            let before = self.blocks.clone();
-            self.blocks.retain(|b| &b.account != account);
-            self.push().inspect_err(|_| self.blocks = before)
+            self.update_lanes(&[], std::slice::from_ref(account))
         }
 
         fn remove_all(&mut self) -> Result<(), String> {
@@ -2504,17 +2651,21 @@ mod pf_backend {
             self.push()
         }
 
+        fn update_lanes(&mut self, add: &[LaneBlock], remove: &[AccountId]) -> Result<(), String> {
+            let before = self.blocks.clone();
+            self.blocks.retain(|b| {
+                !remove.contains(&b.account) && !add.iter().any(|a| a.account == b.account)
+            });
+            self.blocks.extend_from_slice(add);
+            self.push().inspect_err(|_| self.blocks = before)
+        }
+
         fn kill_lane(&mut self, block: &LaneBlock) -> Result<(), String> {
-            self.blocks.retain(|b| b.account != block.account);
-            self.blocks.push(block.clone());
-            self.push()
-                .inspect_err(|_| self.blocks.retain(|b| b.account != block.account))
+            self.update_lanes(std::slice::from_ref(block), &[])
         }
 
         fn release_lane(&mut self, account: &AccountId) -> Result<(), String> {
-            let before = self.blocks.clone();
-            self.blocks.retain(|b| &b.account != account);
-            self.push().inspect_err(|_| self.blocks = before)
+            self.update_lanes(&[], std::slice::from_ref(account))
         }
 
         fn remove_all(&mut self) -> Result<(), String> {
@@ -2630,6 +2781,24 @@ mod pf_backend {
             b.remove_all().unwrap();
             assert_eq!(*pf.flushed.lock(), 1);
             assert!(!b.armed(), "no guard after cleanup");
+        }
+
+        #[test]
+        fn a_batch_is_one_load_and_a_failed_one_changes_nothing() {
+            let (mut b, pf, _g) = backend();
+            b.install_bypass(&bypass()).unwrap();
+            let before = pf.loads.lock().len();
+            let (x, y) = (block("a", "203.0.113.5"), block("b", "203.0.113.6"));
+            b.update_lanes(&[x, y], &[]).unwrap();
+            assert_eq!(pf.loads.lock().len(), before + 1);
+            *pf.fail_load.lock() = true;
+            let z = block("c", "203.0.113.7");
+            assert!(b.update_lanes(&[z], &[AccountId("a".into())]).is_err());
+            *pf.fail_load.lock() = false;
+            b.resync().unwrap();
+            let last = pf.loads.lock().last().unwrap().clone();
+            assert!(last.contains("203.0.113.5") && last.contains("203.0.113.6"));
+            assert!(!last.contains("203.0.113.7"));
         }
 
         #[test]

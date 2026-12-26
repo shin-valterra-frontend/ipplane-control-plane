@@ -1,4 +1,9 @@
-# Nợ còn lại sau đợt P1 (chống rò rỉ, tín hiệu lỗi, stderr)
+# Nợ còn lại sau đợt P1 và P2
+
+## Ba nợ lớn nhất của P1 (chưa sửa, rule P1 giữ nguyên)
+1. **TCP IPv4 đi thẳng**: trình duyệt quên đặt proxy vẫn lộ IP thật.
+2. **Cách ly không tự quay lại**: proxy sống lại rồi vẫn phải bấm thử lại hoặc bật lại.
+3. **Chỉ một tài khoản đang chạy mà mất mạng lâu** thì có thể bị cách ly nhầm, vì không có tài khoản khác để so.
 
 ## Giới hạn đã biết của P1
 - Chống rò rỉ chặn **UDP trên IPv4** và **toàn bộ IPv6** của từng trình duyệt trong `[leak_guard].apps`. **TCP IPv4 đi thẳng không bị chặn**: hồ sơ trình duyệt quên đặt proxy vẫn lộ IP thật.
@@ -13,13 +18,24 @@
 - 429 do trang web trả bên trong HTTPS thì gateway không đọc được. Chỉ thấy 429 của proxy ở bước CONNECT và 429 của đích kiểm tra.
 - `allowed_concurrency` (phanh khi 429) vẫn chỉ được tính, chưa được gateway thi hành.
 
-## Prompt 3 (P2)
-- Khóa nhiều làn WFP vẫn là nhiều giao dịch, chưa gộp thành một.
-- Gateway cục bộ chưa bật TCP_NODELAY/keepalive.
-- `docs/wfp-safety.md`, RUNBOOK, USER_GUIDE và registry chưa đồng bộ với P0 và P1.
+## Prompt 3 (P2): đã xong
+- Khóa/mở nhiều làn là một giao dịch WFP, chỉ ghi phần thay đổi, lỗi thì hoàn tác.
+- Cổng cục bộ bật TCP_NODELAY và keepalive cả hai chiều.
+- `wfp-safety.md`, `README.md`, `decision-registry.yaml` đã khớp code.
+
+Còn sót:
+- RUNBOOK và USER_GUIDE chưa nói về chống rò rỉ, tự cách ly và keepalive.
+- Sau khi engine chết và bật lại, app cách ly lại từng tài khoản cũ bằng từng lệnh, mỗi lệnh một giao dịch nhỏ.
+- Keepalive chọn theo lý thuyết, chưa đo trên 3G/4G thật.
 
 ## Prompt 4 (tùy chọn)
-- Thử với proxy/subscription thật, thử trên macOS thật, ký số bộ cài.
+- Thử với proxy/subscription thật.
+- Đo độ trễ `p50/p95` trước và sau khi qua cổng cục bộ, có và không có `TCP_NODELAY`.
+- Thử trên macOS thật, ký số bộ cài (code signing).
+
+## Việc của chủ repo khi về PC
+1. Chạy hai lượt `--wfp-check` (Network Lock tắt, rồi bật) theo `docs/verify-network-lock.md`, dùng artifact `ipplane-windows-x64` của [run 51977109047](https://github.com/shin-valterra-frontend/ipplane-control-plane/actions/runs/51977109047).
+2. Xóa nhánh nháp `scratch/p1-udp-probe` trên GitHub.
 
 ## Chưa xác minh trên máy thật
 - `--wfp-check` và ping Tailscale với Network Lock tắt/bật: xem `docs/verify-network-lock.md`.

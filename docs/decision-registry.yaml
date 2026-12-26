@@ -1,20 +1,24 @@
-version: "1.0"
+version: "1.1"
+# status  = quyết định thiết kế. runtime = thực tế trong code hiện tại (soát 2026-12-27):
+#   "đã nối khi chạy" | "một phần" | "chỉ thư viện" (có code và test, engine không gọi)
+#   ngoại lệ: "chưa có code", "không áp dụng"
 decisions:
-  - { id: D-001, name: "Kiến trúc phân tầng",            status: frozen,   wave: foundation }
-  - { id: D-002, name: "Thành phần + WAL spine",         status: frozen,   wave: foundation }
-  - { id: D-003, name: "Vòng đời phiên 8 state",         status: frozen,   wave: foundation }
-  - { id: D-005, name: "WAL / Hoàn tác crash",           status: frozen,   wave: foundation }
-  - { id: D-006, name: "Triển khai runtime",             status: frozen,   wave: foundation }
-  - { id: D-007, name: "Tuần tự ON",                     status: frozen,   wave: foundation }
-  - { id: D-008, name: "Kill Switch / Split 3-tier",     status: frozen,   wave: foundation }
-  - { id: D-009, name: "Khoá cùng vùng + UK island",     status: frozen,   wave: foundation }
-  - { id: D-010, name: "Cấu trúc Rust + DAG",            status: frozen,   wave: foundation }
-  - { id: D-011, name: "Decision Registry meta",         status: frozen,   wave: foundation }
-  - { id: D-004, name: "HARD_CHALLENGE 3-tier + quorum", status: frozen,   wave: 1, owner: anti-detect-lead }
-  - { id: D-013, name: "Asymmetric Split-Plane",          status: frozen,   wave: 1, owner: netsec-lead }
-  - { id: D-014, name: "Canary Batch Guard",              status: frozen,   wave: 1, owner: ops-lead }
-  - { id: D-016, name: "Hash Rule Snapshot",              status: frozen,   wave: 1, owner: rust-eng-lead }
-  - { id: D-018, name: "Coalesced Capability ON/OFF",     status: frozen,   wave: 1, owner: pm-lead }
-  - { id: D-012, name: "Predictive Pre-Warm",             status: accepted, wave: 2, review_after: 30d }
-  - { id: D-015, name: "Proof-of-Clean Probation",        status: accepted, wave: 2, review_after: 30d }
-  - { id: D-017, name: "Temporal Jitter Guard",           status: proposed, wave: 3, review_after: pilot-1-cluster }
+  - { id: D-001, name: "Kiến trúc phân tầng",            status: frozen,   wave: foundation, runtime: "đã nối khi chạy", note: "5 crate, engine và app chạy theo tầng" }
+  - { id: D-002, name: "Thành phần + WAL spine",         status: frozen,   wave: foundation, runtime: "một phần", note: "journal chỉ ghi khi chạy với --journal; app không bật" }
+  - { id: D-003, name: "Vòng đời phiên 8 state",         status: frozen,   wave: foundation, runtime: "một phần", note: "engine chỉ dùng Active, Failover, Quarantined trong 8 trạng thái" }
+  - { id: D-005, name: "WAL / Hoàn tác crash",           status: frozen,   wave: foundation, runtime: "một phần", note: "hoàn tác khi crash nhờ phiên WFP động của Windows, không phát lại WAL" }
+  - { id: D-006, name: "Triển khai runtime",             status: frozen,   wave: foundation, runtime: "đã nối khi chạy", note: "app khởi động và giám sát `ipplane run`" }
+  - { id: D-007, name: "Tuần tự ON",                     status: frozen,   wave: foundation, runtime: "đã nối khi chạy", note: "PERMIT trước, rồi chống rò rỉ, rồi cổng cục bộ" }
+  - { id: D-008, name: "Kill Switch / Split 3-tier",     status: frozen,   wave: foundation, runtime: "đã nối khi chạy", note: "khóa theo làn, gộp một giao dịch; PERMIT mềm" }
+  - { id: D-009, name: "Policy profiles / presets (#9)", status: accepted, wave: 2, runtime: "đã nối khi chạy", note: "domain/src/profile.rs, presets.toml; trước đây D-009 ghi nhầm tên của D-019" }
+  - { id: D-019, name: "Khoá cùng vùng + UK island (F4)", status: frozen, wave: foundation, runtime: "đã nối khi chạy", note: "nội dung giữ nguyên, chỉ đổi số từ D-009" }
+  - { id: D-010, name: "Cấu trúc Rust + DAG",            status: frozen,   wave: foundation, runtime: "đã nối khi chạy", note: "F1 kiểm bằng test" }
+  - { id: D-011, name: "Decision Registry meta",         status: frozen,   wave: foundation, runtime: "không áp dụng", note: "file này, không có code đọc nó" }
+  - { id: D-004, name: "HARD_CHALLENGE 3-tier + quorum", status: frozen,   wave: 1, owner: anti-detect-lead, runtime: "một phần", note: "on_signal xử lý HARD, nhưng chưa có nguồn nào tự phát hiện challenge; webhook và quorum chỉ là thư viện" }
+  - { id: D-013, name: "Asymmetric Split-Plane",          status: frozen,   wave: 1, owner: netsec-lead, runtime: "đã nối khi chạy", note: "PERMIT Control 15, Media 14, BLOCK 4 trong cùng sublayer" }
+  - { id: D-014, name: "Canary Batch Guard",              status: frozen,   wave: 1, owner: ops-lead, runtime: "một phần", note: "phanh và cách ly ASN có tính khi 429; allowed_concurrency và lô 5% chưa được thi hành" }
+  - { id: D-016, name: "Hash Rule Snapshot",              status: frozen,   wave: 1, owner: rust-eng-lead, runtime: "chỉ thư viện", note: "snapshot/sweep có test, engine không gọi" }
+  - { id: D-018, name: "Coalesced Capability ON/OFF",     status: frozen,   wave: 1, owner: pm-lead, runtime: "chỉ thư viện", note: "lease và coalesce có test, engine không gọi" }
+  - { id: D-012, name: "Predictive Pre-Warm",             status: accepted, wave: 2, review_after: 30d, runtime: "chỉ thư viện", note: "có bộ lập lịch, engine không gọi" }
+  - { id: D-015, name: "Proof-of-Clean Probation",        status: accepted, wave: 2, review_after: 30d, runtime: "một phần", note: "engine chạy ramp, nhưng nhịp kiểm tra do người bấm thử lại, không tự quay lại" }
+  - { id: D-017, name: "Temporal Jitter Guard",           status: proposed, wave: 3, review_after: pilot-1-cluster, runtime: "chưa có code", note: "mới là đề xuất" }
