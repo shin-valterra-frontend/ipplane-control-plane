@@ -152,8 +152,8 @@ impl Owner {
                  (tailscale set --exit-node-allow-lan-access=true) hoặc bỏ exit node"
             }
             Self::Windows => {
-                "xem luật chặn chiều đi trong Windows Defender Firewall (wf.msc), \
-                 thêm luật Allow cho dải bị ảnh hưởng"
+                "sửa hoặc tắt luật chặn chiều đi đó trong Windows Defender Firewall (wf.msc); \
+                 thêm luật Allow không thắng được luật Block"
             }
             Self::Other => "tắt hoặc thêm ngoại lệ trong phần mềm sở hữu filter này",
         }

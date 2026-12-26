@@ -793,6 +793,7 @@ mod tests {
 
     #[test]
     fn gateway_gives_each_account_a_stable_loopback_port_and_stops_cleanly() {
+        let _ports = super::tests_support::gateway_ports();
         let d = tempfile::tempdir().unwrap();
         let (p, _) = upstream_server("socks5", false);
         let mut g = Gateway::default();
@@ -855,7 +856,14 @@ mod tests {
 /// Test helpers shared with other modules' tests.
 #[cfg(test)]
 pub(crate) mod tests_support {
-    use std::sync::{Arc, Mutex};
+    use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+    /// Tests that open real gateways share the port range from `BASE_PORT`: one at a time, or a
+    /// port one test just closed is reopened by another.
+    pub fn gateway_ports() -> MutexGuard<'static, ()> {
+        static PORTS: Mutex<()> = Mutex::new(());
+        PORTS.lock().unwrap_or_else(PoisonError::into_inner)
+    }
 
     /// A fake no-auth SOCKS5 proxy on loopback: logs `connect host:port`, then echoes.
     pub fn upstream_socks() -> (u16, Arc<Mutex<Vec<String>>>) {

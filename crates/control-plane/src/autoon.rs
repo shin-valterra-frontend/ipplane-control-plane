@@ -185,6 +185,7 @@ mod tests {
     /// gateways, and push real bytes through a local port to the account's proxy.
     #[test]
     fn flip_on_harvests_matches_starts_wfp_and_local_ports_with_no_modal_and_no_manual_step() {
+        let _ports = crate::local_proxy::tests_support::gateway_ports();
         let (p_us, log_us) = upstream_socks();
         let (p_ca, _log_ca) = upstream_socks();
         let accounts = "accounts:\n  - {id: us1, region: Us, locked_region: false, asn: 1, proxy_url: \"socks5://h1.example:1080\"}\n  - {id: ca1, region: Ca, locked_region: false, asn: 2, proxy_url: \"socks5://h2.example:1080\"}\n  - {id: sg1, region: Sg, locked_region: false, asn: 3, proxy_url: \"socks5://h3.example:1080\"}\n  - {id: acc_uk_01, region: Uk, locked_region: true, asn: 5089, proxy_url: \"socks5://203.0.113.77:1080\"}\n  - {id: acc_us_demo, region: Us, locked_region: false, asn: 4, proxy_url: \"socks5://residential-us.example:1080\", sample: true}\n";

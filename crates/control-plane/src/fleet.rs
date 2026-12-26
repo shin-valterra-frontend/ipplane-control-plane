@@ -1284,6 +1284,7 @@ mod tests {
 
     #[test]
     fn gateways_open_only_for_active_accounts_and_close_on_shutdown() {
+        let _ports = crate::local_proxy::tests_support::gateway_ports();
         let y = yaml_with("  - {id: parked, region: Us, locked_region: false, asn: 3, proxy_url: \"socks5://h3.example:1080\", exclude: true}\n  - {id: acc_uk_demo, region: Uk, locked_region: true, asn: 4, proxy_url: \"socks5://u.example:1080\", sample: true}\n");
         let plan = FleetPlan::build(&config(&y)).unwrap();
         let fake = Fake::default();
