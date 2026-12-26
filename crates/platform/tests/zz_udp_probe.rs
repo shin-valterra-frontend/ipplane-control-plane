@@ -57,7 +57,7 @@ fn probe() {
         }
     });
     run("no app, lane 1.1.1.1:53", &|s| {
-        s.retain(|x| block(x) && !x.layer.is_v6());
+        s.retain(|x| block(x) && matches!(x.layer, WfpLayer::AuthConnectV4 | WfpLayer::AuthRecvAcceptV4));
         for x in s.iter_mut() {
             x.apps.clear();
             x.matcher = WfpMatch::LaneV4 { addr: 0x0101_0101, port: 53 };
