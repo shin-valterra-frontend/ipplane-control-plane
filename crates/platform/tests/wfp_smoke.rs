@@ -380,11 +380,12 @@ mod smoke {
         );
     }
 
-    /// The leak guard with real sockets; this test program plays the browser. Nothing has to be
-    /// reachable: a blocked UDP `connect` fails with "access denied", an open one succeeds.
+    /// The leak guard with real sockets; this test program plays the browser. Windows drops
+    /// blocked UDP without telling the sender, so UDP is judged by whether an answer comes back
+    /// (DNS from a public resolver), TCP by the "access denied" of a blocked connect.
     #[test]
     fn leak_guard_stops_udp_and_ipv6_of_one_program_but_not_its_lan_loopback_or_tcp() {
-        use ipplane_platform::win::wfp::fleet_specs;
+        use ipplane_platform::win::wfp::{fleet_specs, WfpAction, WfpMatch};
         use std::net::{TcpListener, TcpStream, UdpSocket};
         use std::time::Duration;
 
@@ -394,52 +395,43 @@ mod smoke {
         let _g = SERIAL
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        const DENIED: i32 = 10013; // WSAEACCES
-        let udp = |bind: &str, to: &str| -> Result<(), i32> {
-            let s = UdpSocket::bind(bind).unwrap();
-            s.connect(to)
-                .and_then(|()| s.send(b"x").map(|_| ()))
-                .map_err(|e| e.raw_os_error().unwrap_or(-1))
+        let udp_answers = || {
+            let query = b"\x12\x34\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00\x07example\x03com\x00\x00\x01\x00\x01";
+            let s = UdpSocket::bind("0.0.0.0:0").unwrap();
+            s.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+            (0..3)
+                .any(|_| s.send_to(query, "1.1.1.1:53").is_ok() && s.recv(&mut [0u8; 512]).is_ok())
         };
-        let quic = || udp("0.0.0.0:0", "203.0.113.9:443");
-        let v6 = || udp("[::]:0", "[2001:db8::9]:443");
+        let tcp_denied = |to: &str| {
+            TcpStream::connect_timeout(&to.parse().unwrap(), Duration::from_millis(700))
+                .is_err_and(|e| e.raw_os_error() == Some(10013)) // WSAEACCES
+        };
+        let v6 = "[2001:db8::9]:443";
         let me = std::env::current_exe().unwrap().display().to_string();
-        let other = std::env::var("ComSpec").unwrap();
-        let bypass = BypassSet::from_policy(
-            &["100.64.0.0/10".into(), "fd7a:115c:a1e0::/48".into()],
-            &[9000],
-            &[1935],
-        )
-        .unwrap();
-        let v6_before = v6();
-        println!("IPv6 before the guard: {v6_before:?}");
-        assert_eq!(quic(), Ok(()));
+        let bypass = |media_udp: u16| {
+            let cidrs = ["100.64.0.0/10".into(), "fd7a:115c:a1e0::/48".into()];
+            BypassSet::from_policy(&cidrs, &[media_udp], &[1935]).unwrap()
+        };
+        assert!(udp_answers(), "the runner has UDP before the guard");
+        assert!(!tcp_denied(v6));
 
         let engine = WfpEngine::open_dynamic().unwrap();
+        let other = std::env::var("ComSpec").unwrap();
         engine
-            .replace(&fleet_specs(&bypass, &[other], &[]))
+            .replace(&fleet_specs(&bypass(9000), &[other], &[]))
             .unwrap();
-        assert_eq!(quic(), Ok(()), "another program's guard is not ours");
+        assert!(udp_answers(), "another program's guard is not ours");
 
-        let specs = fleet_specs(&bypass, &[me], &[]);
+        let specs = fleet_specs(&bypass(9000), std::slice::from_ref(&me), &[]);
         engine.replace(&specs).unwrap();
         assert_eq!(engine.list_ipplane_filters().unwrap().len(), specs.len());
-        assert_eq!(quic(), Err(DENIED), "QUIC and WebRTC");
-        assert_eq!(udp("0.0.0.0:0", "203.0.113.9:3478"), Err(DENIED), "STUN");
-        if v6_before.is_ok() {
-            assert_eq!(v6(), Err(DENIED), "IPv6");
+        assert!(!udp_answers(), "UDP out: DNS, QUIC, WebRTC");
+        assert!(!tcp_denied("203.0.113.9:443"), "TCP over IPv4 stays");
+        if std::env::var("IPPLANE_SMOKE_IPV6").as_deref() == Ok("1") {
+            assert!(tcp_denied(v6), "IPv6 out");
         } else {
-            println!("IPv6 traffic NOT tested: the runner has no IPv6 route");
+            println!("IPv6 traffic NOT tested: no IPv6 address was set up");
         }
-        for open in [
-            "100.100.1.1:41641",
-            "192.168.255.254:5353",
-            "172.16.9.9:1",
-            "10.9.9.9:1",
-        ] {
-            assert_ne!(udp("0.0.0.0:0", open), Err(DENIED), "Tailscale/LAN {open}");
-        }
-        assert_ne!(udp("0.0.0.0:0", "203.0.113.9:9000"), Err(DENIED), "SRT");
         for host in ["127.0.0.1:0", "[::1]:0"] {
             let l = TcpListener::bind(host).unwrap();
             let to = l.local_addr().unwrap();
@@ -447,19 +439,41 @@ mod smoke {
                 TcpStream::connect_timeout(&to, Duration::from_secs(2)).is_ok(),
                 "loopback {to}"
             );
-            assert_eq!(udp(host, &to.to_string()), Ok(()), "loopback UDP {to}");
+            let (a, b) = (
+                UdpSocket::bind(host).unwrap(),
+                UdpSocket::bind(host).unwrap(),
+            );
+            b.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+            a.send_to(b"x", b.local_addr().unwrap()).unwrap();
+            assert!(b.recv(&mut [0u8; 8]).is_ok(), "loopback UDP {to}");
         }
-        let tcp = TcpStream::connect_timeout(
-            &"203.0.113.9:443".parse().unwrap(),
-            Duration::from_millis(500),
-        );
-        assert_ne!(
-            tcp.err().and_then(|e| e.raw_os_error()),
-            Some(DENIED),
-            "TCP over IPv4 is not the guard's business"
-        );
+
+        // a media port is let through, browser or not
+        engine
+            .replace(&fleet_specs(&bypass(53), std::slice::from_ref(&me), &[]))
+            .unwrap();
+        assert!(udp_answers(), "media port");
+
+        // The LAN and Tailscale PERMITs, made visible: with the same BLOCKs widened to TCP a
+        // blocked address says "denied" and a permitted one does not.
+        let mut wide = specs;
+        for s in wide.iter_mut().filter(|s| s.action == WfpAction::Block) {
+            s.matcher = WfpMatch::OffLoopback { proto: None };
+        }
+        engine.replace(&wide).unwrap();
+        assert!(tcp_denied("203.0.113.9:443"), "the widened guard blocks");
+        for open in [
+            "100.100.1.1:443",
+            "192.168.255.254:443",
+            "172.16.9.9:443",
+            "10.9.9.9:443",
+            "169.254.9.9:443",
+        ] {
+            assert!(!tcp_denied(open), "Tailscale/LAN {open}");
+        }
+
         drop(engine);
-        assert_eq!(quic(), Ok(()), "gone with the session");
+        assert!(udp_answers(), "nothing stays behind");
     }
 
     const RULE: &str = "ipplane-smoke-conflict";
