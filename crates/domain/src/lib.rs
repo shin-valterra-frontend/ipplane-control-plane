@@ -10,6 +10,7 @@ pub mod challenge;
 pub mod clock;
 pub mod error;
 pub mod geo_pools;
+pub mod health;
 pub mod journal;
 pub mod killswitch;
 pub mod lease;

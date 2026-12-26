@@ -901,7 +901,8 @@ fn run_fleet<B: ipplane_control_plane::fleet::FleetBackend>(
             }
         }
     });
-    let tick = Duration::from_millis((o.ttl_ms / 3).max(1));
+    // at most a second, so that failing traffic is noticed without anybody typing a command
+    let tick = Duration::from_millis((o.ttl_ms / 3).clamp(1, 1_000));
     let mut out = std::io::stdout();
     match run_loop(&mut fleet, &rx, tick, &mut |f| heartbeat(f), &mut out) {
         Ok(()) => 0,

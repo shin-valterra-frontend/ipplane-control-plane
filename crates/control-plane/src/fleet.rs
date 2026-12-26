@@ -14,7 +14,8 @@ use ipplane_domain::asn_cache::AsnIsolator;
 use ipplane_domain::blast::{BlastRadiusCap, BlastVerdict};
 use ipplane_domain::canary::{CanaryGuard, ThrottleHit};
 use ipplane_domain::clock::Clock;
-use ipplane_domain::error::{DomainError, Signal};
+use ipplane_domain::error::{DomainError, NetFailKind, Signal};
+use ipplane_domain::health::{HealthGate, Verdict};
 use ipplane_domain::journal::Journal;
 use ipplane_domain::killswitch::{
     lane_of, plan_lane_kill, KillError, Lane, LaneBlock, LANE_BLOCK_WEIGHT,
@@ -36,6 +37,9 @@ const PROBATION_MIN_MS: u64 = 60_000;
 /// ASN isolation: this many throttles inside the window isolate the ASN (see #14).
 const ASN_THRESHOLD: u32 = 3;
 const ASN_WINDOW_MS: u64 = 120_000;
+
+/// The operational log keeps at least half of this many lines.
+const LOG_MAX: usize = 2_000;
 
 /// Everything needed to build a plan.
 #[derive(Debug, Clone)]
@@ -420,6 +424,11 @@ pub struct Fleet<B: FleetBackend> {
     /// Local `127.0.0.1:<port>` gateways of the ACTIVE accounts (with the data root for ports).
     gateway: Option<(Gateway, PathBuf)>,
     leak_guard: LeakGuard,
+    health: HealthGate,
+    /// ACTIVE accounts whose local port could not be opened: useless until fixed.
+    portless: Vec<AccountId>,
+    /// Isolated by [`Fleet::on_health`], not yet returned by [`Fleet::pump_health`].
+    isolated: Vec<(AccountId, SessionState)>,
 }
 
 impl<B: FleetBackend> Fleet<B> {
@@ -466,6 +475,9 @@ impl<B: FleetBackend> Fleet<B> {
             log: Vec::new(),
             gateway: None,
             leak_guard: LeakGuard::Off("chưa bật".into()),
+            health: HealthGate::default(),
+            portless: Vec::new(),
+            isolated: Vec::new(),
         };
         fleet.journal_append("fleet.start", serde_json_value(fleet.plan.entries.len()))?;
         fleet.block_excluded()?;
@@ -561,6 +573,97 @@ impl<B: FleetBackend> Fleet<B> {
         self.kill_lane_if_configured(who)?;
         self.update_pause();
         Ok(())
+    }
+
+    /// Feed one result of real traffic or of a proxy check. Unlike [`on_signal`](Self::on_signal)
+    /// it is weighed first (see `HealthGate`): only a lasting failure isolates the account.
+    ///
+    /// # Errors
+    /// [`FleetError::UnknownAccount`], or [`FleetError::Journal`] if the journal cannot be written.
+    pub fn on_health(&mut self, who: &AccountId, signal: &Signal) -> Result<(), FleetError> {
+        self.entry(who)?;
+        if !self.in_service(who) {
+            return Ok(()); // already isolated, or never started
+        }
+        let peers: Vec<AccountId> = self
+            .plan
+            .entries
+            .iter()
+            .filter(|e| &e.id != who && self.in_service(&e.id))
+            .map(|e| e.id.clone())
+            .collect();
+        match self.health.observe(who, signal, self.now(), &peers) {
+            Verdict::Wait => Ok(()),
+            Verdict::UplinkSuspect => {
+                self.log.push(format!(
+                    "{}: lỗi kéo dài nhưng tài khoản khác cũng lỗi, nghi mạng của máy; chưa cách ly",
+                    who.0
+                ));
+                Ok(())
+            }
+            Verdict::Act(s) => self.isolate_if_down(who, &s),
+        }
+    }
+
+    fn in_service(&self, who: &AccountId) -> bool {
+        self.state
+            .get(who)
+            .is_some_and(|s| s.session == SessionState::Active)
+            && self
+                .entry(who)
+                .is_ok_and(|e| matches!(e.state, PlanState::Active))
+    }
+
+    /// [`on_signal`](Self::on_signal), remembering an account it took out of service.
+    fn isolate_if_down(&mut self, who: &AccountId, signal: &Signal) -> Result<(), FleetError> {
+        let r = self.on_signal(who, signal);
+        let now = self.state[who].session;
+        if matches!(now, SessionState::Failover | SessionState::Quarantined) {
+            self.health.forget(who);
+            self.isolated.push((who.clone(), now));
+        }
+        r
+    }
+
+    /// Weigh everything the local gateways reported since the last call. Returns the accounts
+    /// that were isolated without an operator's command, each once.
+    ///
+    /// # Errors
+    /// [`FleetError::Journal`] if the journal cannot be written.
+    pub fn pump_health(&mut self) -> Result<Vec<(AccountId, SessionState)>, FleetError> {
+        for who in std::mem::take(&mut self.portless) {
+            if self.in_service(&who) {
+                let kind = NetFailKind::Unreachable;
+                self.isolate_if_down(&who, &Signal::NetFail { kind })?;
+            }
+        }
+        self.weigh_traffic()?;
+        if self.log.len() > LOG_MAX {
+            self.log.drain(..self.log.len() - LOG_MAX / 2);
+        }
+        Ok(std::mem::take(&mut self.isolated))
+    }
+
+    fn weigh_traffic(&mut self) -> Result<(), FleetError> {
+        let results = self
+            .gateway
+            .as_ref()
+            .map(|(g, _)| g.drain())
+            .unwrap_or_default();
+        for (who, signal) in results {
+            self.on_health(&AccountId(who), &signal)?;
+        }
+        Ok(())
+    }
+
+    /// Result of a proxy check made outside this process. What the gateways saw of that same
+    /// check is weighed first, so a 429 they noticed explains the failure (F2).
+    ///
+    /// # Errors
+    /// Like [`on_health`](Self::on_health).
+    pub fn on_probe(&mut self, who: &AccountId, signal: &Signal) -> Result<(), FleetError> {
+        self.weigh_traffic()?;
+        self.on_health(who, signal)
     }
 
     /// Record one probation health check for a quarantined or failed-over account.
@@ -909,6 +1012,7 @@ impl<B: FleetBackend> Fleet<B> {
             }
         }
         self.plan.entries[idx] = new_entry;
+        self.health.forget(who); // the old proxy's record says nothing about the new one
         self.sync_gateway(who);
         let dead = matches!(
             self.state[who].session,
@@ -953,14 +1057,17 @@ impl<B: FleetBackend> Fleet<B> {
                 return;
             }
         };
-        match up.and_then(|u| gw.open(root, &who.0, u)) {
-            Ok(port) => self
-                .log
-                .push(format!("{}: cổng cục bộ 127.0.0.1:{port}", who.0)),
-            Err(m) => self
-                .log
-                .push(format!("{}: không mở được cổng cục bộ: {m}", who.0)),
-        }
+        let failed = |m| format!("{}: không mở được cổng cục bộ: {m}", who.0);
+        let line = match up.map(|u| gw.open(root, &who.0, u)) {
+            Ok(Ok(port)) => format!("{}: cổng cục bộ 127.0.0.1:{port}", who.0),
+            Ok(Err(m)) => {
+                self.portless.push(who.clone());
+                failed(m)
+            }
+            // a scheme the gateway cannot speak: the lane itself still works without it
+            Err(m) => failed(m),
+        };
+        self.log.push(line);
     }
 
     /// Local port of each account's gateway (empty when none is attached).
@@ -1402,6 +1509,144 @@ mod tests {
             .is_err(),
             "closed after shutdown"
         );
+    }
+
+    // ---------- health of real traffic ----------
+
+    /// `n` results 15 s apart for each of `who`; returns what was isolated on the way.
+    fn feed(
+        fleet: &mut Fleet<Fake>,
+        clock: &ManualClock,
+        n: usize,
+        who: &[(&str, Signal)],
+    ) -> Vec<(String, SessionState)> {
+        let mut out = Vec::new();
+        for _ in 0..n {
+            clock.advance(15_000);
+            for (a, s) in who {
+                fleet.on_health(&id(a), s).unwrap();
+            }
+            out.extend(
+                fleet
+                    .pump_health()
+                    .unwrap()
+                    .into_iter()
+                    .map(|(a, s)| (a.0, s)),
+            );
+        }
+        out
+    }
+
+    #[test]
+    fn lasting_failures_isolate_only_that_account_and_are_told_once() {
+        let (mut fleet, fake, clock) = running();
+        let gone = feed(
+            &mut fleet,
+            &clock,
+            6,
+            &[("acc_us_01", netfail()), ("acc_ca_01", Signal::Healthy)],
+        );
+        assert_eq!(gone, [("acc_us_01".to_owned(), SessionState::Failover)]);
+        let rows = fleet.status();
+        assert!(row(&rows, "acc_us_01").lane_blocked);
+        assert_eq!(row(&rows, "acc_ca_01").state, SessionState::Active);
+        assert_eq!(
+            fake.events()
+                .iter()
+                .filter(|e| e.starts_with("kill:"))
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn f4_lasting_failures_quarantine_a_locked_account_in_place() {
+        let (mut fleet, _, clock) = running();
+        let gone = feed(&mut fleet, &clock, 6, &[("acc_uk_01", netfail())]);
+        assert_eq!(gone, [("acc_uk_01".to_owned(), SessionState::Quarantined)]);
+    }
+
+    #[test]
+    fn f2_a_throttled_proxy_brakes_and_never_fails_over() {
+        let (mut fleet, _, clock) = running();
+        let hit = Signal::Throttle {
+            retry_after: None,
+            hit_count: 1,
+        };
+        let gone = feed(
+            &mut fleet,
+            &clock,
+            20,
+            &[("acc_us_01", hit), ("acc_us_01", netfail())],
+        );
+        assert_eq!(gone, []);
+        assert_eq!(
+            row(&fleet.status(), "acc_us_01").state,
+            SessionState::Active
+        );
+        assert!(fleet.log().iter().any(|l| l.contains("throttled")));
+    }
+
+    #[test]
+    fn an_outage_of_this_machine_isolates_nobody() {
+        let (mut fleet, _, clock) = running();
+        let all: Vec<String> = fleet.status().into_iter().map(|r| r.account.0).collect();
+        let failing: Vec<(&str, Signal)> = all.iter().map(|a| (a.as_str(), netfail())).collect();
+        assert_eq!(feed(&mut fleet, &clock, 20, &failing), []);
+        assert!(fleet.log().iter().any(|l| l.contains("mạng của máy")));
+        assert!(fleet.log().len() < 3_000);
+    }
+
+    #[test]
+    fn traffic_through_a_dead_proxy_isolates_its_account() {
+        let _ports = crate::local_proxy::tests_support::gateway_ports();
+        let dead = {
+            let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            l.local_addr().unwrap().port()
+        };
+        let (mut fleet, _, clock) = running();
+        let i = fleet
+            .plan
+            .entries
+            .iter()
+            .position(|e| e.id.0 == "acc_us_01")
+            .unwrap();
+        let lane = fleet.plan.entries[i].lane.as_mut().unwrap();
+        (lane.ip, lane.port) = ("127.0.0.1".parse().unwrap(), dead);
+        let d = tempfile::tempdir().unwrap();
+        fleet.attach_gateway(d.path());
+        let port = fleet.local_ports()["acc_us_01"];
+        let mut gone = Vec::new();
+        for _ in 0..3 {
+            clock.advance(15_000);
+            let _ = crate::local_proxy::check_local_port(port, Duration::from_secs(2));
+            std::thread::sleep(Duration::from_millis(50));
+            gone.extend(fleet.pump_health().unwrap());
+        }
+        assert_eq!(gone, [(id("acc_us_01"), SessionState::Failover)]);
+    }
+
+    #[test]
+    fn an_account_whose_local_port_cannot_open_is_isolated_at_once() {
+        let _ports = crate::local_proxy::tests_support::gateway_ports();
+        let (mut fleet, _, _) = running();
+        let d = tempfile::tempdir().unwrap();
+        // every port is remembered as taken by somebody else
+        std::fs::create_dir_all(d.path().join("state")).unwrap();
+        let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut ports: HashMap<String, u16> = (0..2_000u16)
+            .map(|i| (format!("x{i}"), crate::local_proxy::BASE_PORT + i))
+            .collect();
+        ports.insert("acc_us_01".into(), taken.local_addr().unwrap().port());
+        std::fs::write(
+            d.path().join("state/ports.json"),
+            serde_json::to_string(&ports).unwrap(),
+        )
+        .unwrap();
+        fleet.gateway = Some((Gateway::default(), d.path().to_path_buf()));
+        fleet.sync_gateway(&id("acc_us_01"));
+        let gone = fleet.pump_health().unwrap();
+        assert_eq!(gone, [(id("acc_us_01"), SessionState::Failover)]);
     }
 
     #[test]

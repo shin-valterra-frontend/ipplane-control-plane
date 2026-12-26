@@ -112,6 +112,7 @@ fn rs_tree_matches_f1() {
     let mut want: Vec<String> = [
         "control-plane/src/lib.rs",
         "control-plane/src/intent.rs",
+        "control-plane/src/leak_guard.rs",
         "control-plane/src/reconciler.rs",
         "control-plane/src/policy.rs",
         "control-plane/src/capability.rs",
@@ -141,6 +142,7 @@ fn rs_tree_matches_f1() {
         "domain/src/lib.rs",
         "domain/src/error.rs",
         "domain/src/geo_pools.rs",
+        "domain/src/health.rs",
         "domain/src/clock.rs",
         "domain/src/journal.rs",
         "domain/src/sweep.rs",

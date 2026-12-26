@@ -3,7 +3,7 @@
 //!
 //! Operator commands (one per line, as typed into `ipplane run`):
 //! `status`, `log`, `signal <account> <throttle|netfail|hard|soft|healthy>`,
-//! `check <account> <clean|throttled|dirty>`, `quit`.
+//! `check <account> <clean|throttled|dirty>`, `probe <account> <ok|fail|throttle>`, `quit`.
 
 use std::collections::HashMap;
 use std::net::{IpAddr, ToSocketAddrs};
@@ -17,7 +17,7 @@ use ipplane_domain::probation::CheckResult;
 use crate::fleet::{Fleet, FleetBackend, FleetConfig, LeakGuard};
 use crate::policy_loader::{load_policy, load_presets};
 
-const USAGE: &str = "usage: status | log | quit | signal <account> <throttle|netfail|hard|soft|healthy> | check <account> <clean|throttled|dirty>";
+const USAGE: &str = "usage: status | log | quit | signal <account> <throttle|netfail|hard|soft|healthy> | check <account> <clean|throttled|dirty> | probe <account> <ok|fail|throttle>";
 
 /// Kind of health signal an operator (or a probe script) can inject.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -35,6 +35,14 @@ pub enum CheckKind {
     Clean,
     Throttled,
     Dirty,
+}
+
+/// Result of one proxy check through an account's local port.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProbeKind {
+    Ok,
+    Fail,
+    Throttle,
 }
 
 /// One operator command.
@@ -56,6 +64,11 @@ pub enum Command {
     Check {
         account: String,
         result: CheckKind,
+    },
+    /// Result of a proxy check made outside (the GUI), weighed like real traffic.
+    Probe {
+        account: String,
+        result: ProbeKind,
     },
 }
 
@@ -99,8 +112,32 @@ pub fn parse_command(line: &str) -> Result<Command, String> {
                 result,
             })
         }
+        ["probe", account, result] => {
+            let result = match *result {
+                "ok" => ProbeKind::Ok,
+                "fail" => ProbeKind::Fail,
+                "throttle" => ProbeKind::Throttle,
+                other => return Err(format!("unknown probe result `{other}`; {USAGE}")),
+            };
+            Ok(Command::Probe {
+                account: (*account).to_owned(),
+                result,
+            })
+        }
         _ => Err(USAGE.to_owned()),
     }
+}
+
+fn state_line<B: FleetBackend>(fleet: &Fleet<B>, who: &AccountId) -> String {
+    let row = fleet.status().into_iter().find(|r| &r.account == who);
+    row.map_or_else(String::new, |r| {
+        format!(
+            "{}: {:?}, lane {}",
+            who.0,
+            r.state,
+            if r.lane_blocked { "BLOCKED" } else { "open" }
+        )
+    })
 }
 
 /// Run a command against the fleet and return what to print.
@@ -218,14 +255,22 @@ pub fn execute<B: FleetBackend>(fleet: &mut Fleet<B>, cmd: &Command) -> Result<S
                 SignalKind::Healthy => Signal::Healthy,
             };
             fleet.on_signal(&who, &signal).map_err(|e| e.to_string())?;
-            let row = fleet.status().into_iter().find(|r| r.account == who);
-            Ok(row.map_or_else(String::new, |r| {
-                format!(
-                    "{account}: {:?}, lane {}",
-                    r.state,
-                    if r.lane_blocked { "BLOCKED" } else { "open" }
-                )
-            }))
+            Ok(state_line(fleet, &who))
+        }
+        Command::Probe { account, result } => {
+            let who = AccountId(account.clone());
+            let signal = match result {
+                ProbeKind::Ok => Signal::Healthy,
+                ProbeKind::Fail => Signal::NetFail {
+                    kind: NetFailKind::Timeout,
+                },
+                ProbeKind::Throttle => Signal::Throttle {
+                    retry_after: None,
+                    hit_count: 1,
+                },
+            };
+            fleet.on_probe(&who, &signal).map_err(|e| e.to_string())?;
+            Ok(state_line(fleet, &who))
         }
         Command::Check { account, result } => {
             let who = AccountId(account.clone());
@@ -404,8 +449,16 @@ pub fn run_loop<B: FleetBackend, W: std::io::Write>(
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
             Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
         }
+        // Not replies to any command: tagged so a one-line-in/one-line-out client can skip them.
+        match fleet.pump_health() {
+            Ok(isolated) => {
+                for (who, state) in isolated {
+                    say(out, &format!("{EVENT_PREFIX}isolated {} {state:?}", who.0))?;
+                }
+            }
+            Err(e) => say(out, &format!("{EVENT_PREFIX}error: {e}"))?,
+        }
         if let Err(e) = fleet.reconcile() {
-            // Not a reply to any command: tagged so a one-line-in/one-line-out client can skip it.
             say(out, &format!("{EVENT_PREFIX}error: {e}"))?;
         }
         heartbeat(fleet);
@@ -851,6 +904,61 @@ mod tests {
             vec!["bypass", "kill:acc_a", "release:acc_a", "remove_all"],
             "quit rolls everything back"
         );
+    }
+
+    #[test]
+    fn failed_proxy_checks_isolate_the_account_and_announce_it() {
+        let dir = tempfile::tempdir().unwrap();
+        write_config(dir.path(), "socks5://203.0.113.9:1080");
+        let cfg = load_fleet_config(dir.path(), &|_, _| None).unwrap();
+        let clock = ManualClock::new(1);
+        let mut fleet = Fleet::start(
+            FleetPlan::build(&cfg).unwrap(),
+            Rec::default(),
+            Arc::new(clock.clone()),
+            None,
+        )
+        .unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        for _ in 0..3 {
+            tx.send("probe acc_a fail".to_owned()).unwrap();
+        }
+        tx.send("quit".to_owned()).unwrap();
+        let mut out = Vec::new();
+        let mut beat = |_: &Fleet<Rec>| clock.advance(15_000);
+        run_loop(
+            &mut fleet,
+            &rx,
+            std::time::Duration::from_millis(5),
+            &mut beat,
+            &mut out,
+        )
+        .unwrap();
+        let text = String::from_utf8(out).unwrap();
+        assert_eq!(
+            text,
+            "acc_a: Active, lane open\nacc_a: Active, lane open\n\
+             acc_a: Failover, lane BLOCKED\nevent: isolated acc_a Failover\nbye\n",
+            "one reply per command, then the event"
+        );
+    }
+
+    #[test]
+    fn probe_results_are_parsed() {
+        for (w, k) in [
+            ("ok", ProbeKind::Ok),
+            ("fail", ProbeKind::Fail),
+            ("throttle", ProbeKind::Throttle),
+        ] {
+            assert_eq!(
+                parse_command(&format!("probe acc_a {w}")).unwrap(),
+                Command::Probe {
+                    account: "acc_a".into(),
+                    result: k
+                }
+            );
+        }
+        assert!(parse_command("probe acc_a maybe").is_err());
     }
 
     #[test]
