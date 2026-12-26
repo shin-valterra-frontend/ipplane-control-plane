@@ -374,4 +374,71 @@ mod smoke {
             "another session owns the sublayer"
         );
     }
+
+    const RULE: &str = "ipplane-smoke-conflict";
+
+    fn netsh(args: &[&str]) -> bool {
+        std::process::Command::new("netsh")
+            .args(["advfirewall", "firewall"])
+            .args(args)
+            .output()
+            .is_ok_and(|o| o.status.success())
+    }
+
+    /// Removes the firewall rule even when an assertion fails.
+    struct RuleGuard;
+    impl Drop for RuleGuard {
+        fn drop(&mut self) {
+            netsh(&["delete", "rule", &format!("name={RULE}")]);
+        }
+    }
+
+    /// The conflict check against the real engine: our own PERMITs are read back and recognized,
+    /// a Windows Firewall BLOCK on one protected (unused) address is a FAIL, and it clears again.
+    #[test]
+    fn conflict_check_reads_the_real_engine() {
+        use ipplane_platform::win::conflict::{analyze, Verdict};
+        if !enabled() {
+            return;
+        }
+        let _g = SERIAL
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let specs = filter_specs(&bypass());
+        let reader = WfpEngine::open_static().unwrap();
+        let check = || analyze(&reader.read_state().unwrap(), &specs);
+
+        let before = check();
+        println!("{}", before.render());
+        assert!(before.render().contains("IppLane chưa chạy"));
+
+        let engine = WfpEngine::open_dynamic().unwrap();
+        engine.install(&specs).unwrap();
+        let running = check();
+        println!("{}", running.render());
+        assert!(running.render().contains("sublayer IppLane có đủ PERMIT"));
+        assert_eq!(running.verdict, before.verdict);
+
+        let _rule = RuleGuard;
+        assert!(netsh(&[
+            "add",
+            "rule",
+            &format!("name={RULE}"),
+            "dir=out",
+            "action=block",
+            "remoteip=192.168.255.254",
+        ]));
+        // the firewall service turns the rule into a WFP filter asynchronously
+        let mut blocked = check();
+        for _ in 0..50 {
+            if blocked.verdict == Verdict::Fail {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            blocked = check();
+        }
+        println!("{}", blocked.render());
+        assert_eq!(blocked.verdict, Verdict::Fail, "is Windows Firewall on?");
+        assert!(blocked.render().contains(RULE));
+    }
 }

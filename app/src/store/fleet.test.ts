@@ -142,6 +142,22 @@ describe("fleet store", () => {
     expect(ctx.store.getState().snapshot).toBeNull();
   });
 
+  it("a failed read clears the old green instead of keeping it", async () => {
+    await ctx.store.getState().load();
+    expect(ctx.store.getState().snapshot!.light).toBe("green");
+    ctx.api.failNext = "engine mất";
+    await ctx.store.getState().load();
+    const s = ctx.store.getState().snapshot!;
+    expect(s.light).toBe("red");
+    expect(s.fleetOn).toBe(true); // the switch must still be able to send OFF
+    expect([s.online, s.systemHealthPct, s.muse.healthy]).toEqual([0, 0, 0]);
+    expect(s.social.networks.every((n) => n.healthy === 0)).toBe(true);
+    expect(s.social.matrix).not.toContain("ok");
+    expect(s.badges.wfpActive || s.killSwitch.armed).toBe(false);
+    await ctx.store.getState().load();
+    expect(ctx.store.getState().snapshot!.light).toBe("green"); // recovers by itself
+  });
+
   describe("account editor", () => {
     const acc = () => ctx.store.getState().snapshot!.accountList.find((a) => a.id === "fb_003")!;
 

@@ -3,6 +3,7 @@ import { ChevronDown, ChevronRight, Sparkles } from "lucide-react";
 import type { AccountDetail, FleetSnapshot, GeoDbStatus } from "../api/types";
 import { vi } from "../i18n/vi";
 import { AccountList } from "./AccountList";
+import { countColor } from "./light";
 
 interface Props {
   s: FleetSnapshot["muse"];
@@ -15,7 +16,7 @@ interface Props {
 
 export function MuseClusterCard({ s, accounts, geoDb, onProbe, onEdit, onGeoHelp }: Props) {
   const [open, setOpen] = useState(false);
-  const pct = (s.healthy / s.total) * 100;
+  const pct = s.total ? (s.healthy / s.total) * 100 : 0;
   return (
     <section>
       <div className="label" style={{ marginBottom: 6 }}>{vi.museLabel}</div>
@@ -31,7 +32,7 @@ export function MuseClusterCard({ s, accounts, geoDb, onProbe, onEdit, onGeoHelp
         <div style={{ width: 100, height: 6, borderRadius: 3, background: "var(--elevated-pill)", flex: "0 0 auto" }}>
           <div style={{ width: `${pct}%`, height: "100%", borderRadius: 3, background: "var(--healthy)" }} />
         </div>
-        <span className="mono" style={{ fontSize: 11, color: "var(--healthy)" }}>
+        <span className="mono" style={{ fontSize: 11, color: countColor(s.healthy) }}>
           {vi.healthy} · {s.healthy}/{s.total}
         </span>
         <select aria-label={vi.batch} defaultValue={s.batch} className="mono pill" style={{ color: "var(--text)" }}>

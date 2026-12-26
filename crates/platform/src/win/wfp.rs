@@ -13,6 +13,8 @@ use crate::win::filters::FilterPriority;
 
 /// Fixed GUID of the IppLane sublayer; every IppLane filter lives here.
 pub const IPPLANE_SUBLAYER_GUID: u128 = 0x6c1b_2f0e_7a44_4f3e_9d2a_1f3b_5e8c_9a01;
+/// Weight of the IppLane sublayer among all sublayers.
+pub const IPPLANE_SUBLAYER_WEIGHT: u16 = 0x8000;
 
 /// WFP layer a filter is attached to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -28,8 +30,12 @@ pub enum WfpLayer {
 }
 
 impl WfpLayer {
-    fn is_accept(self) -> bool {
+    pub(crate) fn is_accept(self) -> bool {
         matches!(self, Self::AuthRecvAcceptV4 | Self::AuthRecvAcceptV6)
+    }
+
+    pub(crate) fn is_v6(self) -> bool {
+        matches!(self, Self::AuthConnectV6 | Self::AuthRecvAcceptV6)
     }
 
     fn suffix(self) -> &'static str {
@@ -343,13 +349,23 @@ mod sys {
         FWP_V4_ADDR_AND_MASK, FWP_V4_ADDR_MASK, FWP_VALUE0, FWP_VALUE0_0,
     };
     use windows::Win32::NetworkManagement::WindowsFilteringPlatform::{
-        FWP_V6_ADDR_AND_MASK, FWP_V6_ADDR_MASK,
+        FwpmProviderCreateEnumHandle0, FwpmProviderDestroyEnumHandle0, FwpmProviderEnum0,
+        FwpmSubLayerCreateEnumHandle0, FwpmSubLayerDestroyEnumHandle0, FwpmSubLayerEnum0,
+        FWPM_CONDITION_FLAGS, FWPM_FILTER_FLAG_BOOTTIME, FWPM_FILTER_FLAG_DISABLED, FWPM_PROVIDER0,
+        FWP_ACTION_CALLOUT_INSPECTION, FWP_ACTION_FLAG_CALLOUT, FWP_BYTE_ARRAY16_TYPE,
+        FWP_CONDITION_FLAG_IS_LOOPBACK, FWP_MATCH_FLAGS_ALL_SET, FWP_MATCH_FLAGS_ANY_SET,
+        FWP_MATCH_FLAGS_NONE_SET, FWP_MATCH_NOT_EQUAL, FWP_MATCH_RANGE, FWP_RANGE_TYPE, FWP_UINT32,
+        FWP_UINT64, FWP_V6_ADDR_AND_MASK, FWP_V6_ADDR_MASK,
     };
     use windows::Win32::System::Rpc::RPC_C_AUTHN_WINNT;
 
     use super::{
         rules_from_names, validate_rails, PortSide, WfpAction, WfpFilterSpec, WfpLayer, WfpMatch,
-        IPPLANE_SUBLAYER_GUID,
+        IPPLANE_SUBLAYER_GUID, IPPLANE_SUBLAYER_WEIGHT,
+    };
+    use crate::win::conflict::{
+        complement, v4_range, v6_range, Cond, Field, FilterAction, InstalledFilter, Provider,
+        Range, Sublayer, WfpState,
     };
     use crate::PlatformBackend;
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -396,6 +412,185 @@ mod sys {
     fn sublayer_key() -> GUID {
         GUID::from_u128(IPPLANE_SUBLAYER_GUID)
     }
+
+    /// Text of a WFP string; empty when null.
+    fn text(p: PWSTR) -> String {
+        if p.is_null() {
+            return String::new();
+        }
+        // SAFETY: a non-null string from WFP is NUL-terminated UTF-16 and alive while its
+        // enumeration page is.
+        unsafe { p.to_string() }.unwrap_or_default()
+    }
+
+    fn guid_at(p: *const GUID) -> Option<u128> {
+        // SAFETY: a provider key inside an enumerated object is null or points to a live GUID.
+        unsafe { p.as_ref() }.map(GUID::to_u128)
+    }
+
+    fn layer_of(key: &GUID) -> Option<WfpLayer> {
+        if *key == FWPM_LAYER_ALE_AUTH_CONNECT_V4 {
+            Some(WfpLayer::AuthConnectV4)
+        } else if *key == FWPM_LAYER_ALE_AUTH_RECV_ACCEPT_V4 {
+            Some(WfpLayer::AuthRecvAcceptV4)
+        } else if *key == FWPM_LAYER_ALE_AUTH_CONNECT_V6 {
+            Some(WfpLayer::AuthConnectV6)
+        } else if *key == FWPM_LAYER_ALE_AUTH_RECV_ACCEPT_V6 {
+            Some(WfpLayer::AuthRecvAcceptV6)
+        } else {
+            None
+        }
+    }
+
+    /// A plain number (port, protocol, IPv4/IPv6 address, weight); `None` for any other type.
+    fn number(v: &FWP_VALUE0) -> Option<u128> {
+        let u = &v.Anonymous;
+        // SAFETY: the union member read is the one `type` names; the pointer members point to
+        // values owned by the same enumeration page and are null-checked by `as_ref`.
+        unsafe {
+            match v.r#type {
+                FWP_UINT8 => Some(u.uint8.into()),
+                FWP_UINT16 => Some(u.uint16.into()),
+                FWP_UINT32 => Some(u.uint32.into()),
+                FWP_UINT64 => u.uint64.as_ref().map(|n| u128::from(*n)),
+                FWP_BYTE_ARRAY16_TYPE => u
+                    .byteArray16
+                    .as_ref()
+                    .map(|b| u128::from_be_bytes(b.byteArray16)),
+                _ => None,
+            }
+        }
+    }
+
+    fn range_of(v: &FWP_CONDITION_VALUE0) -> Option<Range> {
+        let u = &v.Anonymous;
+        // SAFETY: the union member read is the one `type` names; its pointer refers to a value
+        // owned by the same enumeration page and is null-checked by `as_ref`.
+        unsafe {
+            match v.r#type {
+                FWP_V4_ADDR_MASK => u.v4AddrMask.as_ref().map(|a| v4_range(a.addr, a.mask)),
+                FWP_V6_ADDR_MASK => u
+                    .v6AddrMask
+                    .as_ref()
+                    .map(|a| v6_range(a.addr, a.prefixLength)),
+                FWP_RANGE_TYPE => {
+                    let r = u.rangeValue.as_ref()?;
+                    Some((number(&r.valueLow)?, number(&r.valueHigh)?))
+                }
+                FWP_UINT8 => Some((u.uint8.into(), u.uint8.into())),
+                FWP_UINT16 => Some((u.uint16.into(), u.uint16.into())),
+                FWP_UINT32 => Some((u.uint32.into(), u.uint32.into())),
+                FWP_BYTE_ARRAY16_TYPE => {
+                    let n = u128::from_be_bytes(u.byteArray16.as_ref()?.byteArray16);
+                    Some((n, n))
+                }
+                _ => None,
+            }
+        }
+    }
+
+    fn cond_of(c: &FWPM_FILTER_CONDITION0, layer: WfpLayer) -> Cond {
+        if c.fieldKey == FWPM_CONDITION_FLAGS {
+            if range_of(&c.conditionValue).map(|r| r.0)
+                != Some(u128::from(FWP_CONDITION_FLAG_IS_LOOPBACK))
+            {
+                return Cond::Other;
+            }
+            return match c.matchType {
+                FWP_MATCH_FLAGS_NONE_SET => Cond::NonLoopback,
+                FWP_MATCH_FLAGS_ALL_SET | FWP_MATCH_FLAGS_ANY_SET => Cond::LoopbackOnly,
+                _ => Cond::Other,
+            };
+        }
+        let (field, max) = if c.fieldKey == FWPM_CONDITION_IP_REMOTE_ADDRESS {
+            let max = if layer.is_v6() {
+                u128::MAX
+            } else {
+                u32::MAX.into()
+            };
+            (Field::RemoteAddr, max)
+        } else if c.fieldKey == FWPM_CONDITION_IP_PROTOCOL {
+            (Field::Proto, u8::MAX.into())
+        } else if c.fieldKey == FWPM_CONDITION_IP_REMOTE_PORT {
+            (Field::RemotePort, u16::MAX.into())
+        } else if c.fieldKey == FWPM_CONDITION_IP_LOCAL_PORT {
+            (Field::LocalPort, u16::MAX.into())
+        } else {
+            return Cond::Other;
+        };
+        match (range_of(&c.conditionValue), c.matchType) {
+            (Some(r), FWP_MATCH_EQUAL | FWP_MATCH_RANGE) => Cond::In(field, vec![r]),
+            (Some(r), FWP_MATCH_NOT_EQUAL) => Cond::In(field, complement(vec![r], max)),
+            _ => Cond::Other,
+        }
+    }
+
+    /// Plain-data copy of an enumerated filter; `None` when it is irrelevant to the conflict
+    /// check (other layers, disabled or boot-time only, or an action that never decides).
+    fn installed_filter(f: &FWPM_FILTER0) -> Option<InstalledFilter> {
+        let layer = layer_of(&f.layerKey)?;
+        if f.flags.0 & (FWPM_FILTER_FLAG_BOOTTIME.0 | FWPM_FILTER_FLAG_DISABLED.0) != 0 {
+            return None;
+        }
+        let action = match f.action.r#type {
+            FWP_ACTION_PERMIT => FilterAction::Permit,
+            FWP_ACTION_BLOCK => FilterAction::Block,
+            t if t.0 & FWP_ACTION_FLAG_CALLOUT != 0 && t != FWP_ACTION_CALLOUT_INSPECTION => {
+                FilterAction::Callout
+            }
+            _ => return None,
+        };
+        let conds = if f.filterCondition.is_null() {
+            Vec::new()
+        } else {
+            // SAFETY: WFP reports `numFilterConditions` valid conditions at `filterCondition`,
+            // alive as long as the enumeration page.
+            unsafe { std::slice::from_raw_parts(f.filterCondition, f.numFilterConditions as usize) }
+                .iter()
+                .map(|c| cond_of(c, layer))
+                .collect()
+        };
+        Some(InstalledFilter {
+            id: f.filterId,
+            name: text(f.displayData.name),
+            layer,
+            sublayer: f.subLayerKey.to_u128(),
+            provider: guid_at(f.providerKey),
+            action,
+            weight: number(&f.effectiveWeight)
+                .and_then(|w| u64::try_from(w).ok())
+                .unwrap_or(0),
+            conds,
+        })
+    }
+
+    /// Walk a WFP enumeration page by page and call `each` on every object. `next` fills a page
+    /// and its size; the page is freed here before the next one is fetched.
+    fn walk<T>(
+        op: &'static str,
+        mut next: impl FnMut(&mut *mut *mut T, &mut u32) -> u32,
+        mut each: impl FnMut(&T),
+    ) -> Result<(), WfpError> {
+        loop {
+            let mut entries: *mut *mut T = std::ptr::null_mut();
+            let mut n = 0u32;
+            check(op, next(&mut entries, &mut n))?;
+            for i in 0..n as usize {
+                // SAFETY: WFP returned `n` valid object pointers in `entries`.
+                each(unsafe { &**entries.add(i) });
+            }
+            if !entries.is_null() {
+                let mut p = entries.cast::<c_void>();
+                // SAFETY: `entries` was allocated by the enumeration and is freed exactly once.
+                unsafe { FwpmFreeMemory0(&mut p) };
+            }
+            if n < PAGE {
+                return Ok(());
+            }
+        }
+    }
+
+    const PAGE: u32 = 256;
 
     /// Open handle to the WFP engine; closing it (on drop) ends the session.
     ///
@@ -512,7 +707,7 @@ mod sys {
                     name: PWSTR(sl_name.as_mut_ptr()),
                     description: PWSTR::null(),
                 },
-                weight: 0x8000,
+                weight: IPPLANE_SUBLAYER_WEIGHT,
                 ..Default::default()
             };
             // SAFETY: `sublayer` and its name buffer outlive the call; no security descriptor.
@@ -791,6 +986,72 @@ mod sys {
             // SAFETY: valid engine and enum handles; destroyed exactly once.
             let _ = unsafe { FwpmFilterDestroyEnumHandle0(self.handle, enum_handle) };
             result.map(|()| out)
+        }
+
+        /// Providers, sublayers and the filters on the four ALE authorization layers, of every
+        /// product on the machine. Read-only: input of the conflict check.
+        ///
+        /// # Errors
+        /// [`WfpError`] if an enumeration fails (e.g. not elevated).
+        pub fn read_state(&self) -> Result<WfpState, WfpError> {
+            let h = self.handle;
+            let mut st = WfpState::default();
+            let mut e = HANDLE::default();
+
+            // SAFETY: valid engine handle; no template means "everything"; valid out-pointer.
+            check("FwpmProviderCreateEnumHandle0", unsafe {
+                FwpmProviderCreateEnumHandle0(h, None, &mut e)
+            })?;
+            let r = walk(
+                "FwpmProviderEnum0",
+                // SAFETY: valid engine and enum handles and out-pointers.
+                |page, n| unsafe { FwpmProviderEnum0(h, e, PAGE, page, n) },
+                |p: &FWPM_PROVIDER0| {
+                    st.providers.push(Provider {
+                        key: p.providerKey.to_u128(),
+                        name: text(p.displayData.name),
+                        service: text(p.serviceName),
+                    });
+                },
+            );
+            // SAFETY: valid engine and enum handles; destroyed exactly once.
+            let _ = unsafe { FwpmProviderDestroyEnumHandle0(h, e) };
+            r?;
+
+            // SAFETY: valid engine handle; no template means "everything"; valid out-pointer.
+            check("FwpmSubLayerCreateEnumHandle0", unsafe {
+                FwpmSubLayerCreateEnumHandle0(h, None, &mut e)
+            })?;
+            let r = walk(
+                "FwpmSubLayerEnum0",
+                // SAFETY: valid engine and enum handles and out-pointers.
+                |page, n| unsafe { FwpmSubLayerEnum0(h, e, PAGE, page, n) },
+                |s: &FWPM_SUBLAYER0| {
+                    st.sublayers.push(Sublayer {
+                        key: s.subLayerKey.to_u128(),
+                        name: text(s.displayData.name),
+                        weight: s.weight,
+                    });
+                },
+            );
+            // SAFETY: valid engine and enum handles; destroyed exactly once.
+            let _ = unsafe { FwpmSubLayerDestroyEnumHandle0(h, e) };
+            r?;
+
+            // SAFETY: valid engine handle; no template means "everything"; valid out-pointer.
+            check("FwpmFilterCreateEnumHandle0", unsafe {
+                FwpmFilterCreateEnumHandle0(h, None, &mut e)
+            })?;
+            let r = walk(
+                "FwpmFilterEnum0",
+                // SAFETY: valid engine and enum handles and out-pointers.
+                |page, n| unsafe { FwpmFilterEnum0(h, e, PAGE, page, n) },
+                |f: &FWPM_FILTER0| st.filters.extend(installed_filter(f)),
+            );
+            // SAFETY: valid engine and enum handles; destroyed exactly once.
+            let _ = unsafe { FwpmFilterDestroyEnumHandle0(h, e) };
+            r?;
+            Ok(st)
         }
 
         /// Delete every filter in the IppLane sublayer and the sublayer itself; returns how many

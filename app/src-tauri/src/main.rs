@@ -9,6 +9,8 @@ mod engine;
 mod mapping;
 mod paths;
 mod probe;
+mod supervisor;
+mod verify;
 mod window_state;
 
 use std::path::PathBuf;
@@ -29,9 +31,18 @@ use serde_json::{json, Value};
 
 use engine::Engine;
 use mapping::{to_ui, AccountRow, Group, Inputs};
+use supervisor::{Crash, Supervisor};
+use verify::{Checks, Proof, Target};
 
 struct AppState {
+    /// Lock order: `starting`, `engine`, `sup`, `checks`.
     engine: Mutex<Option<Engine>>,
+    /// Held while an engine process is being started, so there is never a second one.
+    starting: Mutex<()>,
+    /// Whether the fleet should be on, and the bounded restarts after a crash.
+    sup: Mutex<Supervisor>,
+    /// Which accounts were proven to reach the Internet through their proxy.
+    checks: Mutex<Checks>,
     /// Remembered window position, mode, pin and tray preference.
     win: Mutex<WindowSettings>,
     /// Offline GeoIP database with a per-IP cache (reloaded when the file appears).
@@ -192,6 +203,7 @@ fn plan_groups(p: &FleetPlan) -> Vec<Group> {
             name,
             accounts: 0,
             active: 0,
+            verified: 0, // nothing passes through a proxy while the fleet is off
         });
         g.accounts += 1;
         if e.state == PlanState::Active && e.issues.is_empty() {
@@ -226,6 +238,7 @@ fn plan_rows(p: &FleetPlan) -> Vec<AccountRow> {
                 PlanState::Excluded(r) => Some(r.clone()),
                 _ => None,
             },
+            proof: "unknown".into(),
         })
         .collect()
 }
@@ -238,19 +251,71 @@ fn plan_state_name(s: &PlanState) -> &'static str {
     }
 }
 
+/// The engine's own snapshot and the epoch it belongs to; `None` when no engine answers.
+fn engine_snapshot(st: &AppState) -> Result<Option<(u64, Value)>, String> {
+    let mut g = st.engine.lock().map_err(|e| e.to_string())?;
+    let Some(v) = g
+        .as_mut()
+        .and_then(|e| e.call("snapshot").ok())
+        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+    else {
+        return Ok(None);
+    };
+    let mut sup = st.sup.lock().map_err(|e| e.to_string())?;
+    sup.set_dead(dead_ids(&v));
+    Ok(Some((sup.epoch(), v)))
+}
+
+/// Ids of the failed-over or quarantined accounts in an engine snapshot.
+fn dead_ids(v: &Value) -> Vec<String> {
+    v["dead"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(|d| d["id"].as_str().map(str::to_owned))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Mark every account in service with its proxy check and count the proven ones per group.
+fn apply_proofs(
+    st: &AppState,
+    epoch: u64,
+    rows: &mut [AccountRow],
+    groups: &mut [Group],
+) -> Result<(), String> {
+    let checks = st.checks.lock().map_err(|e| e.to_string())?;
+    let now = std::time::Instant::now();
+    for r in rows
+        .iter_mut()
+        .filter(|r| r.state == "Active" && !r.blocked)
+    {
+        let proof = checks.proof(epoch, &r.id, &r.endpoint, now);
+        r.proof = match proof {
+            Proof::Passed => "passed",
+            Proof::Failed => "failed",
+            Proof::Unknown => "unknown",
+        }
+        .into();
+        if proof == Proof::Passed {
+            if let Some(g) = groups.iter_mut().find(|g| g.name == r.group) {
+                g.verified = (g.verified + 1).min(g.active);
+            }
+        }
+    }
+    Ok(())
+}
+
 fn snapshot_json(st: &AppState) -> Result<Value, String> {
     let p = plan()?;
     let rules_total =
         u32::try_from(p.entries.iter().filter(|e| e.lane.is_some()).count()).unwrap_or(0);
-    let live: Option<Value> = {
-        let mut g = st.engine.lock().map_err(|e| e.to_string())?;
-        match g.as_mut() {
-            Some(e) => Some(serde_json::from_str(&e.call("snapshot")?).map_err(|e| e.to_string())?),
-            None => None,
-        }
-    };
-    if let Some(v) = live {
-        let groups: Vec<Group> = v["groups"]
+    // An engine that does not answer is not an error of the snapshot: the fleet is shown as down
+    // (never with the last known green) and the supervisor replaces the process.
+    let live = engine_snapshot(st)?;
+    if let Some((epoch, v)) = live {
+        let mut groups: Vec<Group> = v["groups"]
             .as_array()
             .map(|a| {
                 a.iter()
@@ -258,6 +323,7 @@ fn snapshot_json(st: &AppState) -> Result<Value, String> {
                         name: g["group"].as_str().unwrap_or("?").to_owned(),
                         accounts: g["accounts"].as_u64().unwrap_or(0) as u32,
                         active: g["active"].as_u64().unwrap_or(0) as u32,
+                        verified: 0,
                     })
                     .collect()
             })
@@ -281,10 +347,12 @@ fn snapshot_json(st: &AppState) -> Result<Value, String> {
                         asn: None,
                         plan_state: x["planState"].as_str().unwrap_or("active").to_owned(),
                         exclude_reason: x["excludeReason"].as_str().map(str::to_owned),
+                        proof: "unknown".into(),
                     })
                     .collect()
             })
             .unwrap_or_default();
+        apply_proofs(st, epoch, &mut rows, &mut groups)?;
         let geo_db = enrich_geo(st, &mut rows);
         let ping = ping_ms(st, &rows);
         let mut ui = to_ui(&Inputs {
@@ -292,6 +360,8 @@ fn snapshot_json(st: &AppState) -> Result<Value, String> {
             accounts: &rows,
             ping_ms: ping,
             running: true,
+            restarting: false,
+            fault: None,
             armed: v["armed"].as_bool().unwrap_or(false),
             paused: v["paused"].as_bool().unwrap_or(false),
             groups: &groups,
@@ -307,11 +377,17 @@ fn snapshot_json(st: &AppState) -> Result<Value, String> {
     let mut rows = plan_rows(&p);
     let geo_db = enrich_geo(st, &mut rows);
     let ping = ping_ms(st, &rows);
+    let (restarting, fault) = {
+        let sup = st.sup.lock().map_err(|e| e.to_string())?;
+        (sup.desired(), sup.fault().map(str::to_owned))
+    };
     let mut ui = to_ui(&Inputs {
         geo_db,
         accounts: &rows,
         ping_ms: ping,
         running: false,
+        restarting,
+        fault: fault.as_deref(),
         armed: false,
         paused: false,
         groups: &plan_groups(&p),
@@ -415,32 +491,70 @@ fn dry_run(st: tauri::State<AppState>, action: Value) -> Result<Value, String> {
     }))
 }
 
-fn start(st: &AppState) -> Result<(), String> {
-    let mut g = st.engine.lock().map_err(|e| e.to_string())?;
-    if g.is_none() {
-        let mut extra: Vec<&str> = Vec::new();
-        if partial() {
-            extra.push("--partial");
-        }
-        if auto_dns() {
-            extra.push("--resolve-dns");
-        }
-        if lab() {
-            extra.push("--lab");
-        }
-        *g = Some(Engine::spawn(
-            &tool("ipplane"),
-            &root(),
-            accounts_file().as_deref(),
-            &extra,
-        )?);
+/// Start an engine process. Accounts in `dead` are taken out of service again before anyone
+/// uses it, so a restart never reopens the lane of a quarantined account.
+fn launch(dead: &[String]) -> Result<Engine, String> {
+    let mut extra: Vec<&str> = Vec::new();
+    if partial() {
+        extra.push("--partial");
     }
+    if auto_dns() {
+        extra.push("--resolve-dns");
+    }
+    if lab() {
+        extra.push("--lab");
+    }
+    let mut e = Engine::spawn(
+        &tool("ipplane"),
+        &root(),
+        accounts_file().as_deref(),
+        &extra,
+    )?;
+    for id in dead {
+        e.call(&format!("signal {id} netfail"))?; // ids removed from the config get an error reply
+    }
+    Ok(e)
+}
+
+fn start(st: &AppState) -> Result<(), String> {
+    let _one = st.starting.lock().map_err(|e| e.to_string())?;
+    {
+        let mut g = st.engine.lock().map_err(|e| e.to_string())?;
+        if g.as_mut().is_some_and(Engine::is_alive) {
+            return Ok(());
+        }
+        *g = None;
+    }
+    let (epoch, dead) = {
+        let sup = st.sup.lock().map_err(|e| e.to_string())?;
+        (sup.epoch(), sup.dead().to_vec())
+    };
+    let e = launch(&dead)?;
+    let mut g = st.engine.lock().map_err(|e| e.to_string())?;
+    let mut sup = st.sup.lock().map_err(|e| e.to_string())?;
+    if sup.epoch() != epoch {
+        drop(sup);
+        drop(g);
+        let _ = e.stop();
+        return Err("đã tắt trong lúc đang bật".into());
+    }
+    sup.started();
+    *g = Some(e);
     Ok(())
 }
 
 fn stop(st: &AppState) -> Result<(), String> {
-    let e = st.engine.lock().map_err(|e| e.to_string())?.take();
+    let e = {
+        let mut g = st.engine.lock().map_err(|e| e.to_string())?;
+        st.sup.lock().map_err(|e| e.to_string())?.stopped();
+        g.take()
+    };
     e.map_or(Ok(()), Engine::stop)
+}
+
+/// The fleet is on, or meant to be on and about to be restarted.
+fn is_on(st: &AppState) -> bool {
+    st.engine.lock().is_ok_and(|g| g.is_some()) || st.sup.lock().is_ok_and(|s| s.desired())
 }
 
 #[tauri::command]
@@ -456,23 +570,9 @@ fn apply(st: tauri::State<AppState>, action: Value) -> Result<(), String> {
         "syncPreset" => {
             plan()?; // refuse when the plan has fatal errors
                      // Dead accounts must stay dead across the restart, or their lanes would reopen.
-            let dead: Vec<String> = {
-                let mut g = st.engine.lock().map_err(|e| e.to_string())?;
-                match g.as_mut() {
-                    Some(e) => {
-                        let v: Value = serde_json::from_str(&e.call("snapshot")?)
-                            .map_err(|e| e.to_string())?;
-                        v["dead"]
-                            .as_array()
-                            .map(|a| {
-                                a.iter()
-                                    .filter_map(|d| d["id"].as_str().map(str::to_owned))
-                                    .collect()
-                            })
-                            .unwrap_or_default()
-                    }
-                    None => Vec::new(),
-                }
+            let dead = match engine_snapshot(&st)? {
+                Some((_, v)) => dead_ids(&v),
+                None => st.sup.lock().map_err(|e| e.to_string())?.dead().to_vec(),
             };
             stop(&st)?;
             start(&st)?;
@@ -1295,9 +1395,7 @@ fn pool_match_rollback() -> Result<(), String> {
 fn graceful_exit(app: &tauri::AppHandle) {
     let app = app.clone();
     std::thread::spawn(move || {
-        let was_on = app
-            .try_state::<AppState>()
-            .is_some_and(|st| st.engine.lock().map(|g| g.is_some()).unwrap_or(false));
+        let was_on = app.try_state::<AppState>().is_some_and(|st| is_on(&st));
         if was_on {
             if let Some(st) = app.try_state::<AppState>() {
                 let _ = stop(&st);
@@ -1421,6 +1519,145 @@ fn start_health_thread(app: tauri::AppHandle) {
     });
 }
 
+/// One step of the watchdog: notice a dead or hung engine, and restart it when due.
+fn supervise(
+    st: &AppState,
+    launch: &dyn Fn(&[String]) -> Result<Engine, String>,
+    toast: &dyn Fn(String),
+) -> Result<(), String> {
+    let tell = |c: Crash, why: &str| match c {
+        Crash::Retry { attempt, max } => toast(format!(
+            "Engine IppLane dừng ({why}). Tự bật lại lần {attempt}/{max}…"
+        )),
+        Crash::GaveUp => toast("Engine IppLane dừng liên tục, đã ngừng tự bật lại.".into()),
+        Crash::Ignored => {}
+    };
+    let lost = {
+        let mut g = st.engine.lock().map_err(|e| e.to_string())?;
+        if g.as_mut().is_some_and(|e| !e.is_alive()) {
+            let why = "tiến trình ipplane run chết hoặc treo";
+            let c = st
+                .sup
+                .lock()
+                .map_err(|e| e.to_string())?
+                .crashed(std::time::Instant::now(), why);
+            Some((g.take(), c, why))
+        } else {
+            None
+        }
+    };
+    if let Some((engine, c, why)) = lost {
+        drop(engine); // kills a hung process and waits, outside the lock
+        tell(c, why);
+    }
+    let due = |st: &AppState| -> Result<Option<(u64, Vec<String>)>, String> {
+        let sup = st.sup.lock().map_err(|e| e.to_string())?;
+        Ok(sup
+            .due(std::time::Instant::now())
+            .map(|epoch| (epoch, sup.dead().to_vec())))
+    };
+    if due(st)?.is_none() {
+        return Ok(());
+    }
+    let _one = st.starting.lock().map_err(|e| e.to_string())?;
+    let Some((epoch, dead)) = due(st)? else {
+        return Ok(()); // the operator acted while we waited
+    };
+    match launch(&dead) {
+        Ok(e) => {
+            let mut g = st.engine.lock().map_err(|e| e.to_string())?;
+            if st.sup.lock().map_err(|e| e.to_string())?.restarted(epoch) {
+                *g = Some(e);
+                drop(g);
+                toast("Đã tự bật lại engine, đang kiểm tra proxy…".into());
+            } else {
+                drop(g);
+                let _ = e.stop();
+            }
+        }
+        Err(why) => {
+            let c = st
+                .sup
+                .lock()
+                .map_err(|e| e.to_string())?
+                .crashed(std::time::Instant::now(), &why);
+            tell(c, "không khởi động được");
+        }
+    }
+    Ok(())
+}
+
+fn start_supervisor_thread(app: tauri::AppHandle) {
+    std::thread::spawn(move || loop {
+        if let Some(st) = app.try_state::<AppState>() {
+            let _ = supervise(&st, &launch, &|m| {
+                let _ = app.emit("ipplane-toast", m);
+            });
+        }
+        std::thread::sleep(std::time::Duration::from_secs(1));
+    });
+}
+
+/// Accounts in service in an engine snapshot, with the local port their browser uses.
+fn verify_targets(v: &Value) -> Vec<Target> {
+    v["accounts"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter(|x| x["state"] == "Active" && x["blocked"] != true)
+                .filter_map(|x| {
+                    Some(Target {
+                        id: x["id"].as_str()?.to_owned(),
+                        endpoint: x["endpoint"].as_str()?.to_owned(),
+                        port: u16::try_from(x["localPort"].as_u64()?).ok()?,
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// One round of proxy checks. Asking the engine for its snapshot is also what exposes a hang.
+fn verify_round(st: &AppState) -> Result<(), String> {
+    let Some((epoch, v)) = engine_snapshot(st)? else {
+        return Ok(());
+    };
+    let due = st.checks.lock().map_err(|e| e.to_string())?.due(
+        epoch,
+        &verify_targets(&v),
+        std::time::Instant::now(),
+    );
+    for chunk in due.chunks(verify::PARALLEL) {
+        std::thread::scope(|s| {
+            for t in chunk {
+                s.spawn(move || {
+                    let ok = ipplane_control_plane::local_proxy::verify_local_port(
+                        t.port,
+                        verify::TIMEOUT,
+                    )
+                    .is_some();
+                    if let Ok(mut c) = st.checks.lock() {
+                        c.record(epoch, t, ok, std::time::Instant::now());
+                    }
+                });
+            }
+        });
+        if st.sup.lock().map_err(|e| e.to_string())?.epoch() != epoch {
+            break;
+        }
+    }
+    Ok(())
+}
+
+fn start_verify_thread(app: tauri::AppHandle) {
+    std::thread::spawn(move || loop {
+        if let Some(st) = app.try_state::<AppState>() {
+            let _ = verify_round(&st);
+        }
+        std::thread::sleep(std::time::Duration::from_secs(3));
+    });
+}
+
 fn setup_window(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let handle = app.handle().clone();
     let settings = window_state::load(&settings_file(&handle));
@@ -1434,6 +1671,8 @@ fn setup_window(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> 
     AUTO_DNS.store(settings.auto_dns, std::sync::atomic::Ordering::Relaxed);
     LAB.store(settings.lab, std::sync::atomic::Ordering::Relaxed);
     start_health_thread(app.handle().clone());
+    start_supervisor_thread(app.handle().clone());
+    start_verify_thread(app.handle().clone());
     if let Some(f) = &settings.accounts_file {
         if let Ok(mut g) = ACCOUNTS_FILE.lock() {
             *g = Some(PathBuf::from(f));
@@ -1487,7 +1726,7 @@ fn on_window_event(window: &tauri::Window, event: &WindowEvent) {
         WindowEvent::CloseRequested { api, .. } => {
             persist(app, &st);
             // fleet ON: never just vanish. Auto OFF + cleanup + toast first, then exit.
-            if st.engine.lock().map(|g| g.is_some()).unwrap_or(false) {
+            if is_on(&st) {
                 api.prevent_close();
                 graceful_exit(app);
             }
@@ -1500,6 +1739,9 @@ fn main() {
     tauri::Builder::default()
         .manage(AppState {
             engine: Mutex::new(None),
+            starting: Mutex::new(()),
+            sup: Mutex::new(Supervisor::default()),
+            checks: Mutex::new(Checks::default()),
             win: Mutex::new(WindowSettings::default()),
             ping: Mutex::new(None),
             geo: Mutex::new(CachedLookup::new(GeoDb::load_from_root(&root()))),
@@ -1566,5 +1808,148 @@ mod tests {
             1,
             "other actions never warn"
         );
+    }
+
+    fn state(engine: Option<Engine>) -> AppState {
+        AppState {
+            engine: Mutex::new(engine),
+            starting: Mutex::new(()),
+            sup: Mutex::new(Supervisor::default()),
+            checks: Mutex::new(Checks::default()),
+            win: Mutex::new(WindowSettings::default()),
+            ping: Mutex::new(None),
+            geo: Mutex::new(CachedLookup::new(GeoDb::load_from_root(
+                std::path::Path::new("no/such/dir"),
+            ))),
+            probes: Mutex::new(std::collections::HashMap::new()),
+            last_edit: Mutex::new(None),
+        }
+    }
+
+    #[test]
+    fn only_accounts_in_service_with_a_local_port_are_checked() {
+        let v = json!({ "accounts": [
+            { "id": "a", "endpoint": "1.2.3.4:1", "state": "Active", "blocked": false, "localPort": 17080 },
+            { "id": "b", "endpoint": "1.2.3.4:2", "state": "Quarantined", "blocked": true, "localPort": 17081 },
+            { "id": "c", "endpoint": "1.2.3.4:3", "state": "Active", "blocked": false, "localPort": null },
+            { "id": "d", "endpoint": "1.2.3.4:4", "state": "Active", "blocked": true, "localPort": 17083 },
+        ]});
+        let ids: Vec<String> = verify_targets(&v).into_iter().map(|t| t.id).collect();
+        assert_eq!(ids, ["a"]);
+    }
+
+    #[test]
+    fn proofs_count_per_group_and_only_for_the_current_engine() {
+        let st = state(None);
+        let t = Target {
+            id: "a".into(),
+            endpoint: "1.2.3.4:1".into(),
+            port: 1,
+        };
+        let now = std::time::Instant::now();
+        {
+            let mut c = st.checks.lock().unwrap();
+            c.due(7, &[], now);
+            c.record(7, &t, true, now);
+        }
+        let count = |epoch, blocked| {
+            let mut rows = [AccountRow {
+                id: "a".into(),
+                group: "ig".into(),
+                region: "US".into(),
+                endpoint: "1.2.3.4:1".into(),
+                ip: None,
+                state: "Active".into(),
+                blocked,
+                locked: false,
+                detected: None,
+                verdict: "unknown".into(),
+                source: "db".into(),
+                asn: None,
+                plan_state: "active".into(),
+                exclude_reason: None,
+                proof: "unknown".into(),
+            }];
+            let mut groups = [Group {
+                name: "ig".into(),
+                accounts: 1,
+                active: 1,
+                verified: 0,
+            }];
+            apply_proofs(&st, epoch, &mut rows, &mut groups).unwrap();
+            (groups[0].verified, rows[0].proof.clone())
+        };
+        assert_eq!(count(7, false), (1, "passed".into()));
+        assert_eq!(count(8, false), (0, "unknown".into()), "engine replaced");
+        assert_eq!(count(7, true), (0, "unknown".into()), "lane blocked");
+    }
+
+    /// The whole path with a real child process: it dies, the state drops at once, a new process
+    /// takes over with the quarantined accounts still out of service.
+    #[cfg(unix)]
+    #[test]
+    fn a_dying_engine_is_replaced_and_repeated_deaths_end_the_attempts() {
+        use engine::fake_tests::{fake, ECHO};
+        let st = state(Some(fake("sup-first", ECHO).unwrap()));
+        {
+            let mut sup = st.sup.lock().unwrap();
+            sup.started();
+            sup.set_dead(vec!["fb_1".into()]);
+        }
+        let toasts = Mutex::new(Vec::<String>::new());
+        let toast = |m: String| toasts.lock().unwrap().push(m);
+        let asked = Mutex::new(Vec::<Vec<String>>::new());
+        let relaunch = |dead: &[String]| {
+            asked.lock().unwrap().push(dead.to_vec());
+            fake("sup-next", ECHO)
+        };
+        let engine_is = |up: bool| st.engine.lock().unwrap().is_some() == up;
+        let die = || {
+            let mut g = st.engine.lock().unwrap();
+            assert!(g.as_mut().unwrap().call("die").is_err());
+        };
+
+        supervise(&st, &relaunch, &toast).unwrap();
+        assert!(engine_is(true) && toasts.lock().unwrap().is_empty());
+
+        let epoch = st.sup.lock().unwrap().epoch();
+        die();
+        supervise(&st, &relaunch, &toast).unwrap();
+        assert!(engine_is(false), "a dead engine is removed at once");
+        assert_ne!(st.sup.lock().unwrap().epoch(), epoch, "old proofs are void");
+        assert!(engine_snapshot(&st).unwrap().is_none());
+
+        let t = std::time::Instant::now();
+        while engine_is(false) && t.elapsed() < std::time::Duration::from_secs(10) {
+            supervise(&st, &relaunch, &toast).unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        assert!(engine_is(true), "restarted after the pause");
+        assert_eq!(*asked.lock().unwrap(), [vec!["fb_1".to_owned()]]);
+        assert!(toasts.lock().unwrap()[0].contains("1/5"));
+
+        // four more crashes use up the budget, the next one ends it
+        for _ in 0..4 {
+            let now = std::time::Instant::now();
+            st.sup.lock().unwrap().crashed(now, "x");
+        }
+        die();
+        supervise(&st, &relaunch, &toast).unwrap();
+        assert!(engine_is(false) && !is_on(&st));
+        assert!(st.sup.lock().unwrap().fault().is_some());
+        assert_eq!(asked.lock().unwrap().len(), 1, "no further attempt");
+    }
+
+    #[test]
+    fn turning_off_while_a_restart_is_pending_cancels_it() {
+        let st = state(None);
+        st.sup.lock().unwrap().started();
+        st.sup
+            .lock()
+            .unwrap()
+            .crashed(std::time::Instant::now(), "x");
+        assert!(is_on(&st), "closing the window must still clean up");
+        stop(&st).unwrap();
+        assert!(!is_on(&st));
     }
 }

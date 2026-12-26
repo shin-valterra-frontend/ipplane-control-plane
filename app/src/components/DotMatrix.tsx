@@ -9,7 +9,7 @@ export function DotMatrix({ dots }: { dots: DotState[] }) {
     >
       {dots.map((d, i) => (
         <span key={i} style={{ width: 7, height: 7, borderRadius: 2,
-          background: d === "ok" ? "var(--healthy)" : "var(--warning)" }} />
+          background: d === "ok" ? "var(--healthy)" : d === "warn" ? "var(--warning)" : "var(--text-3)" }} />
       ))}
     </div>
   );

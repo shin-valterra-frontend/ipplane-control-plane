@@ -2,6 +2,7 @@ import { ChevronDown, ChevronRight, RotateCcw } from "lucide-react";
 import type { AccountDetail, GeoDbStatus, SocialNetwork } from "../api/types";
 import { vi } from "../i18n/vi";
 import { AccountList } from "./AccountList";
+import { countColor } from "./light";
 
 interface Props {
   n: SocialNetwork;
@@ -17,7 +18,7 @@ interface Props {
 
 export function SocialAccountRow({ n, accounts, expanded, geoDb, onToggle, onRetry, onProbe, onEdit, onGeoHelp }: Props) {
   const warn = n.quarantined > 0;
-  const color = warn ? "var(--warning)" : "var(--healthy)";
+  const color = warn ? "var(--warning)" : countColor(n.healthy);
   return (
     <div>
       <div style={{ height: 44, borderRadius: 8, background: "var(--sub-row-bg)",

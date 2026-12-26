@@ -79,14 +79,11 @@ pub fn load_sources(root: &Path) -> Sources {
 /// # Errors
 /// A message when it cannot be written.
 pub fn save_sources(root: &Path, s: &Sources) -> Result<(), String> {
-    let f = root.join(SOURCES);
-    if let Some(d) = f.parent() {
-        std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
-    }
     let body = serde_yaml::to_string(s).map_err(|e| e.to_string())?;
-    std::fs::write(
-        f,
-        format!("# nguồn proxy: paid = URL thuê bao (có thể chứa token, giữ riêng tư)\n{body}"),
+    crate::atomic_file::write_atomic(
+        &root.join(SOURCES),
+        format!("# nguồn proxy: paid = URL thuê bao (có thể chứa token, giữ riêng tư)\n{body}")
+            .as_bytes(),
     )
     .map_err(|e| e.to_string())
 }
@@ -201,14 +198,10 @@ fn save_manifest_all(root: &Path, entries: &[ProxyEntry]) -> Result<(), String> 
     struct Doc<'a> {
         proxies: &'a [ProxyEntry],
     }
-    let f = root.join(MANIFEST);
-    if let Some(d) = f.parent() {
-        std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
-    }
     let body = serde_yaml::to_string(&Doc { proxies: entries }).map_err(|e| e.to_string())?;
-    std::fs::write(
-        f,
-        format!("# manifest proxy chuẩn hóa (có mật khẩu proxy, giữ riêng tư)\n{body}"),
+    crate::atomic_file::write_atomic(
+        &root.join(MANIFEST),
+        format!("# manifest proxy chuẩn hóa (có mật khẩu proxy, giữ riêng tư)\n{body}").as_bytes(),
     )
     .map_err(|e| e.to_string())
 }

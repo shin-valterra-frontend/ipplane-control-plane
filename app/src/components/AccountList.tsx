@@ -4,8 +4,16 @@ import type { AccountDetail, GeoDbStatus } from "../api/types";
 import { vi } from "../i18n/vi";
 import { FlagCode } from "./Flag";
 
-const stateColor = (s: string) =>
-  s === "Active" ? "var(--healthy)" : s === "Stopped" ? "var(--text-3)" : "var(--warning)";
+/** "Active" is only the engine's plan; green needs a passed proxy check. */
+const stateColor = (a: AccountDetail) =>
+  a.state === "Active"
+    ? a.proof === "passed" ? "var(--healthy)" : a.proof === "failed" ? "var(--danger)" : "var(--text-3)"
+    : a.state === "Stopped" ? "var(--text-3)" : "var(--warning)";
+
+const stateText = (a: AccountDetail) =>
+  a.state === "Active" && a.proof !== "passed"
+    ? a.proof === "failed" ? vi.proofFailed : vi.proofUnknown
+    : vi.states[a.state] ?? a.state;
 
 interface Props {
   label: string;
@@ -62,8 +70,8 @@ export function AccountList({ label, accounts, geoDb, onProbe, onEdit, onGeoHelp
             <span style={{ flex: 1, minWidth: 90, color: "var(--text-2)" }}>{a.endpoint}</span>
             {a.locked && <Lock size={11} color="var(--text-3)" aria-label={vi.locked} />}
             {a.blocked && <span style={{ color: "var(--warning)" }}>{vi.laneBlocked}</span>}
-            <span style={{ color: stateColor(a.state), flex: "0 0 86px", textAlign: "right" }}>
-              {vi.states[a.state] ?? a.state}
+            <span style={{ color: stateColor(a), flex: "0 0 86px", textAlign: "right" }}>
+              {stateText(a)}
             </span>
             <button className="icon-btn" style={{ width: 22, height: 22 }} disabled={probing === a.id}
               aria-label={`${vi.probe} ${a.id}`} title={vi.probe} onClick={() => void probe(a.id)}>

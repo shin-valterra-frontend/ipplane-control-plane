@@ -119,6 +119,7 @@ fn rs_tree_matches_f1() {
         // Step 3: fleet layer.
         "control-plane/src/fleet.rs",
         "control-plane/src/accounts_edit.rs",
+        "control-plane/src/atomic_file.rs",
         "control-plane/src/autoon.rs",
         "control-plane/src/geo.rs",
         "control-plane/src/geo_probe.rs",
@@ -171,6 +172,7 @@ fn rs_tree_matches_f1() {
         "platform/src/pf.rs",
         "platform/src/win/mod.rs",
         "platform/src/win/filters.rs",
+        "platform/src/win/conflict.rs",
         // Wave 2 step 2 (approved by Shin): real WFP backend + guarded smoke test.
         "platform/src/win/wfp.rs",
         "platform/tests/pf_smoke.rs",

@@ -435,6 +435,45 @@ impl Drop for Forwarder {
     }
 }
 
+/// Where [`verify_via`] sends its request: an address that always answers, on the HTTPS port
+/// first (every proxy allows it) and then on the HTTP port.
+pub const VERIFY_TARGETS: [(&str, u16); 2] = [("1.1.1.1", 443), ("1.1.1.1", 80)];
+
+/// Does traffic really pass through `up`? Opens a tunnel to a target, sends one small request
+/// and waits for the target's own answer; a proxy that only says "connected" does not count.
+/// Returns the time in ms, `None` when no target answered.
+#[must_use]
+pub fn verify_via(up: &Upstream, targets: &[(&str, u16)], timeout: Duration) -> Option<u32> {
+    targets.iter().find_map(|(host, port)| {
+        let t = std::time::Instant::now();
+        let mut s = connect_via(up, host, *port, timeout).ok()?;
+        s.write_all(
+            format!("HEAD / HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n").as_bytes(),
+        )
+        .ok()?;
+        let mut head = [0u8; 5];
+        s.read_exact(&mut head).ok()?;
+        // A TLS port answers plain HTTP with an HTTP error page or with a TLS alert record.
+        let tls_alert = head[0] == 0x15 && head[1] == 3;
+        (&head == b"HTTP/" || tls_alert)
+            .then(|| u32::try_from(t.elapsed().as_millis()).unwrap_or(u32::MAX))
+    })
+}
+
+/// [`verify_via`] through an account's own local gateway: exactly the path its browser uses
+/// (local port, engine, upstream proxy, Internet), with no credentials needed.
+#[must_use]
+pub fn verify_local_port(port: u16, timeout: Duration) -> Option<u32> {
+    let gateway = Upstream {
+        scheme: "socks5".into(),
+        ip: Ipv4Addr::LOCALHOST.into(),
+        port,
+        user: None,
+        pass: None,
+    };
+    verify_via(&gateway, &VERIFY_TARGETS, timeout)
+}
+
 /// All local gateways of a run, keyed by account id, with stable ports (`state/ports.json`).
 #[derive(Default)]
 pub struct Gateway {
@@ -449,11 +488,8 @@ fn load_ports(file: &Path) -> HashMap<String, u16> {
 }
 
 fn save_ports(file: &Path, m: &HashMap<String, u16>) {
-    if let Some(d) = file.parent() {
-        let _ = std::fs::create_dir_all(d);
-    }
     if let Ok(t) = serde_json::to_string_pretty(m) {
-        let _ = std::fs::write(file, t);
+        let _ = crate::atomic_file::write_atomic(file, t.as_bytes());
     }
 }
 
@@ -609,6 +645,57 @@ mod tests {
             user: user.map(str::to_owned),
             pass: user.map(|_| "p@ss".to_owned()),
         }
+    }
+
+    /// A SOCKS5 proxy that accepts every CONNECT and then plays the target with `answer`.
+    fn answering_upstream(answer: &'static [u8]) -> u16 {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            while let Ok((mut s, _)) = l.accept() {
+                let _ = s.read_exact(&mut [0u8; 3]);
+                let _ = s.write_all(&[5, 0]);
+                let mut r = [0u8; 5];
+                let _ = s.read_exact(&mut r);
+                let rest = if r[3] == 3 { usize::from(r[4]) + 2 } else { 5 };
+                let _ = s.read_exact(&mut vec![0u8; rest]);
+                let _ = s.write_all(&[5, 0, 0, 1, 0, 0, 0, 0, 0, 0]);
+                let _ = s.read(&mut [0u8; 512]);
+                let _ = s.write_all(answer);
+            }
+        });
+        port
+    }
+
+    #[test]
+    fn verify_needs_an_answer_from_the_target_not_just_a_connected_reply() {
+        let t = Duration::from_secs(2);
+        let check = |port| verify_via(&up("socks5", port, None), &VERIFY_TARGETS, t);
+        assert!(check(answering_upstream(b"HTTP/1.1 400 Bad Request\r\n\r\n")).is_some());
+        assert!(check(answering_upstream(&[0x15, 3, 1, 0, 2, 2, 70])).is_some());
+        assert!(
+            check(answering_upstream(b"")).is_none(),
+            "connected, then silence"
+        );
+        let (echo, _) = upstream_server("socks5", false);
+        assert!(check(echo).is_none(), "an echo is not the target");
+    }
+
+    #[test]
+    fn verify_through_the_local_gateway_follows_the_upstream() {
+        let t = Duration::from_secs(2);
+        let good = answering_upstream(b"HTTP/1.1 301 Moved\r\n\r\n");
+        let mut f = Forwarder::start(0, up("socks5", good, None)).unwrap();
+        assert!(verify_local_port(f.port(), t).is_some());
+        // the proxy goes away: the very next check fails
+        let dead = TcpListener::bind("127.0.0.1:0").unwrap();
+        let dead_port = dead.local_addr().unwrap().port();
+        drop(dead);
+        f.set_upstream(up("socks5", dead_port, None));
+        assert!(verify_local_port(f.port(), t).is_none());
+        // the engine goes away: the port itself is closed
+        f.stop();
+        assert!(verify_local_port(f.port(), t).is_none());
     }
 
     fn socks_client(port: u16, host: &str, target_port: u16) -> io::Result<TcpStream> {

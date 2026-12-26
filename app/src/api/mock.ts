@@ -19,6 +19,7 @@ function mockAccounts(group: string, n: number, dead: number): AccountDetail[] {
     verdict: group === "fb" && i === 2 ? "mismatch" : group === "ig" && i === 5 ? "unknown" : "match",
     source: "db",
     asn: null,
+    proof: i >= n - dead ? "unknown" : "passed",
   }));
 }
 
@@ -28,6 +29,7 @@ function initialSnapshot(): FleetSnapshot {
   return {
     geoDb: "loaded",
     fleetOn: true,
+    light: "green",
     activeSessions: 100,
     online: 98,
     quarantined: 2,
@@ -55,7 +57,7 @@ function initialSnapshot(): FleetSnapshot {
       latencyHistory: [16, 15, 14, 15, 13, 14, 14, 15, 14, 13, 14, 14],
       throughputHistory: [1180, 1210, 1190, 1230, 1250, 1240, 1220, 1260, 1240, 1235, 1245, 1240],
     },
-    killSwitch: { armed: true, blockAccountTraffic: false, hardPermit: true, mediaUdp: 9000, mediaTcp: 1935, ipv6Bypass: true },
+    killSwitch: { armed: true, blockAccountTraffic: false, hardPermit: false, mediaUdp: 9000, mediaTcp: 1935, ipv6Bypass: true },
     systemHealthPct: 100,
   };
 }
@@ -171,6 +173,7 @@ export class MockApi implements FleetApi {
       return { ok: false, message: "Chưa có tài khoản nào có proxy sống: nhập Subscription URL ở Nâng cao.", notes: [] };
     }
     this.snap.fleetOn = true;
+    this.snap.light = "green";
     return { ok: true, running: 100, excluded: 0, assigned: 0, unmatched: 0, notes: [] };
   }
   async getAdvanced(): Promise<AdvancedView> {
@@ -258,7 +261,7 @@ export class MockApi implements FleetApi {
   private mutate(a: PendingAction, undo: boolean) {
     const s = this.snap;
     switch (a.kind) {
-      case "toggleFleet": s.fleetOn = undo ? !a.on : a.on; break;
+      case "toggleFleet": s.fleetOn = undo ? !a.on : a.on; s.light = s.fleetOn ? "green" : "off"; break;
       case "setBlock": s.killSwitch.blockAccountTraffic = undo ? !a.on : a.on; break;
       case "retryQuarantine": {
         const n = s.social.networks.find((x) => x.id === a.network);

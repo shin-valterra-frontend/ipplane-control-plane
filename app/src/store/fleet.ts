@@ -64,6 +64,28 @@ export interface FleetState {
   undoEdit(): Promise<void>;
 }
 
+/** The last snapshot once the backend stopped answering: nothing in it may stay green. */
+function unproven(s: FleetSnapshot): FleetSnapshot {
+  return {
+    ...s,
+    light: s.fleetOn ? "red" : "off",
+    engineNote: "Không đọc được trạng thái, số liệu bên dưới có thể đã cũ.",
+    online: 0,
+    pingMs: null,
+    rulesApplied: 0,
+    systemHealthPct: 0,
+    accountList: s.accountList.map((a) => ({ ...a, proof: "unknown" as const })),
+    badges: { ...s.badges, wfpActive: false },
+    muse: { ...s.muse, healthy: 0 },
+    social: {
+      ...s.social,
+      networks: s.social.networks.map((n) => ({ ...n, healthy: 0 })),
+      matrix: s.social.matrix.map((d) => (d === "ok" ? "idle" as const : d)),
+    },
+    killSwitch: { ...s.killSwitch, armed: false },
+  };
+}
+
 const msg = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 export function createFleetStore(api: FleetApi) {
@@ -88,7 +110,8 @@ export function createFleetStore(api: FleetApi) {
       try {
         set({ snapshot: await api.getSnapshot(), error: null });
       } catch (e) {
-        set({ error: msg(e) });
+        const old = get().snapshot;
+        set({ error: msg(e), snapshot: old && unproven(old) });
       }
     },
 
@@ -135,7 +158,7 @@ export function createFleetStore(api: FleetApi) {
         const r = await api.autoOn();
         if (r.ok) {
           const extra = r.excluded ? ` (${r.excluded} tài khoản chưa sẵn sàng bị loại)` : "";
-          set({ starting: null, lastApplied: { kind: "toggleFleet", on: true }, notice: `Đã bật đội tài khoản.${extra}` });
+          set({ starting: null, lastApplied: { kind: "toggleFleet", on: true }, notice: `Đã bật đội tài khoản${extra}. Đèn chỉ xanh khi đã đi qua proxy thành công.` });
         } else {
           set({ starting: null, autoError: r.message ?? "Chưa bật được." });
         }

@@ -29,7 +29,7 @@ export function TopCapsule({ snapshot, onCompact, onMinimize, onClose, onHelp }:
         <span data-tauri-drag-region className="pill mono">{b?.f4Island ? "F4 · UK ISLAND" : "F4 · —"}</span>
         <span className="pill mono">
           <span className="dot" style={{ background: b?.wfpActive ? "var(--healthy)" : "var(--danger)" }} />
-          {b?.backend ?? "WFP"} ACTIVE
+          {b?.backend ?? "WFP"} {b?.wfpActive ? "ACTIVE" : "OFF"}
         </span>
         {/* the prefix lives in the tooltip (click copies it), not under the pill */}
         <button className="pill mono" aria-label={`TAILSCALE v6 ${b?.tailscalePrefix ?? ""}`}

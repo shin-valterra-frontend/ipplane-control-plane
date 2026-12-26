@@ -1,6 +1,10 @@
 /** Data contracts between the UI and the backend (mock or Tauri). */
 
-export type DotState = "ok" | "warn";
+/** `idle`: in service but not (yet) proven to pass through its proxy. */
+export type DotState = "ok" | "warn" | "idle";
+
+/** `green` only while at least one account recently reached the Internet through its proxy. */
+export type Light = "off" | "checking" | "green" | "red";
 
 export type SocialId = "ig" | "yt" | "x" | "tt" | "fb";
 
@@ -34,14 +38,21 @@ export interface AccountDetail {
   /** `active`, `excluded` (left out of the run) or `sample` (template, not counted). */
   planState?: "active" | "excluded" | "sample";
   excludeReason?: string | null;
+  /** Did traffic recently pass through this proxy? */
+  proof?: "passed" | "failed" | "unknown";
 }
 
 export type GeoDbStatus = "loaded" | "missing" | "broken";
 
 export interface FleetSnapshot {
   geoDb: GeoDbStatus;
+  /** Position of the switch (what the operator asked for), not a health signal. */
   fleetOn: boolean;
+  light: Light;
+  /** Why the engine is down or restarting. */
+  engineNote?: string | null;
   activeSessions: number;
+  /** Accounts proven to pass through their proxy. */
   online: number;
   quarantined: number;
   /** Median TCP-connect time to the proxies; null when not measurable. */
@@ -74,6 +85,7 @@ export interface FleetSnapshot {
   killSwitch: {
     armed: boolean;
     blockAccountTraffic: boolean;
+    /** True only if PERMITs carry FWPM_FILTER_FLAG_CLEAR_ACTION_RIGHT (they do not today). */
     hardPermit: boolean;
     mediaUdp: number;
     mediaTcp: number;

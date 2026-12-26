@@ -1,6 +1,7 @@
 import { Maximize2, Minus, Pin, Shield, X } from "lucide-react";
 import type { FleetSnapshot } from "../api/types";
 import { vi } from "../i18n/vi";
+import { switchColor } from "./light";
 
 interface Props {
   snapshot: FleetSnapshot | null;
@@ -31,7 +32,7 @@ export function CompactCard({ snapshot: s, pinned, onToggleFleet, onRestore, onP
         <button className="icon-btn" aria-label={vi.close} onClick={onClose}><X size={13} /></button>
       </div>
       <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 6 }}>
-        <span className="pill mono" style={{ padding: "0 8px", justifyContent: "center" }}>{dot(s?.badges.wfpActive, "var(--healthy)")}{s?.badges.backend ?? "WFP"} ACTIVE</span>
+        <span className="pill mono" style={{ padding: "0 8px", justifyContent: "center" }}>{dot(s?.badges.wfpActive, "var(--healthy)")}{s?.badges.backend ?? "WFP"} {s?.badges.wfpActive ? "ACTIVE" : "OFF"}</span>
         <span className="pill mono" style={{ padding: "0 8px", justifyContent: "center" }}>{dot(s?.badges.tailscaleV6, "var(--tailscale)")}TAILSCALE v6</span>
       </div>
       <div style={{ display: "flex", gap: 24, alignItems: "flex-end", padding: "0 4px" }}>
@@ -45,10 +46,10 @@ export function CompactCard({ snapshot: s, pinned, onToggleFleet, onRestore, onP
         </div>
       </div>
       <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
-        <button role="switch" aria-checked={s?.fleetOn ?? false} aria-label={vi.fleetToggle} disabled={!s}
+        <button role="switch" aria-checked={s?.fleetOn ?? false} aria-label={vi.fleetToggle} disabled={!s} title={s ? s.engineNote ?? vi.lights[s.light] : undefined}
           onClick={() => s && onToggleFleet(!s.fleetOn)}
           style={{ width: 56, height: 28, borderRadius: 999, border: "1px solid var(--border-strong)", padding: 2,
-            background: s?.fleetOn ? "var(--healthy)" : "var(--elevated-pill)", display: "flex",
+            background: switchColor(s), display: "flex",
             justifyContent: s?.fleetOn ? "flex-end" : "flex-start" }}>
           <span style={{ width: 22, height: 22, borderRadius: "50%", background: "#F1F5F9", boxShadow: "inset 0 -2px 3px rgba(0,0,0,.25)" }} />
         </button>

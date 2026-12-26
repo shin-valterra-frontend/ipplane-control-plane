@@ -21,7 +21,7 @@ export function KillSwitchCard({ k, healthPct, tailscalePrefix, onCleanup, onDia
             <span style={{ fontSize: 12, fontWeight: 600, flex: 1 }}>
               {vi.killSwitch}: {k.armed ? vi.armed : vi.notArmed} · {vi.perLane}
             </span>
-            {k.hardPermit && <span className="pill">{vi.hardPermit}</span>}
+            <span className="pill" title={k.hardPermit ? undefined : vi.softPermitTip}>{k.hardPermit ? vi.hardPermit : vi.softPermit}</span>
           </div>
           <div className="mono" style={{ fontSize: 11, color: "var(--text-2)" }}>
             {vi.mediaTunnel}: UDP {k.mediaUdp} | TCP {k.mediaTcp} · {vi.ipv6Bypass}: {k.ipv6Bypass ? vi.active : "—"}

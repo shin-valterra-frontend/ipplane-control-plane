@@ -119,7 +119,7 @@ export function App({ api, onClose }: { api: FleetApi; onClose?: () => void }) {
       )}
       {compact && starting && <div role="status" className="mono" style={{ fontSize: 11, color: "var(--text-2)" }}>{starting}</div>}
       {autoError && <div role="status" data-tone="warning" className="mono" style={{ fontSize: 11, color: "var(--warning)" }}>{autoError}</div>}
-      {notice && <div role="status" className="mono" style={{ fontSize: 11, color: "var(--healthy)" }}>{notice}</div>}
+      {notice && <div role="status" className="mono" style={{ fontSize: 11, color: "var(--text-2)" }}>{notice}</div>}
       {error && <div role="alert" className="mono" style={{ fontSize: 11, color: "var(--danger)" }}>{vi.errorPrefix}: {error}</div>}
       {help && !compact && (
         <HelpModal api={api} lab={lab} onToggleLab={(on) => void st.setLab(on)} onSync={() => { setHelp(false); void st.request({ kind: "syncPreset" }); }} autoDns={autoDns} onToggleAutoDns={(on) => void st.setAutoDns(on)} trayOnMinimize={tray} onToggleTray={(on) => void st.setTrayOnMinimize(on)} accountsFile={accountsFile} onSetAccountsFile={(p) => void st.setAccountsFile(p)} onClose={() => setHelp(false)} />

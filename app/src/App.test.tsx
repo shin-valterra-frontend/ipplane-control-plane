@@ -75,6 +75,28 @@ describe("App", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 
+  it.each([
+    ["checking", "var(--warning)"], ["red", "var(--danger)"], ["green", "var(--healthy)"],
+  ] as const)("the switch of a running fleet shows the %s light, green only when proven", async (light, color) => {
+    const api = new MockApi();
+    api.override = (s) => { s.fleetOn = true; s.light = light; s.online = light === "green" ? 98 : 0; };
+    render(<App api={api} />);
+    const sw = await screen.findByRole("switch", { name: "Bật/tắt đội tài khoản" });
+    expect(sw).toHaveAttribute("aria-checked", "true");
+    expect(sw.style.background).toBe(color);
+    expect(screen.getByTestId("light")).toHaveAttribute("data-light", light);
+  });
+
+  it("says why the engine is down, and names the permits soft", async () => {
+    const api = new MockApi();
+    api.override = (s) => { s.light = "checking"; s.engineNote = "Engine vừa dừng, đang tự bật lại…"; s.badges.wfpActive = false; };
+    render(<App api={api} />);
+    expect(await screen.findByText(/đang tự bật lại/)).toBeInTheDocument();
+    expect(screen.getByText(/WFP OFF/)).toBeInTheDocument();
+    expect(screen.getByText("Cho phép mềm")).toBeInTheDocument();
+    expect(screen.queryByText(/Cho phép cứng/)).toBeNull();
+  });
+
   it("the manual tools live under a collapsed Nâng cao, not on the main screen", async () => {
     const api = new MockApi();
     render(<App api={api} onClose={() => {}} />);

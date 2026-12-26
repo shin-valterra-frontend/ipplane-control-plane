@@ -367,6 +367,9 @@ fn assemble(
     }
 }
 
+/// Starts every output line of [`run_loop`] that is not the reply to a command.
+pub const EVENT_PREFIX: &str = "event: ";
+
 /// Drive the fleet from a stream of command lines until `quit` or the input closes, renewing the
 /// dead-man lease after every line and every `tick` of silence, then roll everything back.
 ///
@@ -398,7 +401,8 @@ pub fn run_loop<B: FleetBackend, W: std::io::Write>(
             Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
         }
         if let Err(e) = fleet.reconcile() {
-            say(out, &format!("error: {e}"))?;
+            // Not a reply to any command: tagged so a one-line-in/one-line-out client can skip it.
+            say(out, &format!("{EVENT_PREFIX}error: {e}"))?;
         }
         heartbeat(fleet);
     }

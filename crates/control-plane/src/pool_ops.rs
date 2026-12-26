@@ -35,12 +35,7 @@ fn io(e: impl std::fmt::Display) -> String {
 }
 
 fn write_text(file: &Path, text: &str) -> Result<(), String> {
-    if let Some(d) = file.parent() {
-        std::fs::create_dir_all(d).map_err(io)?;
-    }
-    let tmp = file.with_extension("tmp");
-    std::fs::write(&tmp, text.as_bytes()).map_err(io)?;
-    std::fs::rename(&tmp, file).map_err(io)
+    crate::atomic_file::write_atomic(file, text.as_bytes()).map_err(io)
 }
 
 pub fn now_ms() -> u64 {

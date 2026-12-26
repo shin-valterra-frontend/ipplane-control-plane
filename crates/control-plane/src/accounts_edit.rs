@@ -371,9 +371,7 @@ fn io(e: impl std::fmt::Display) -> EditError {
 }
 
 fn write_atomic(file: &Path, text: &str) -> Result<(), EditError> {
-    let tmp = file.with_extension("yaml.tmp");
-    std::fs::write(&tmp, text.as_bytes()).map_err(io)?; // UTF-8, no BOM
-    std::fs::rename(&tmp, file).map_err(io)
+    crate::atomic_file::write_atomic(file, text.as_bytes()).map_err(io) // UTF-8, no BOM
 }
 
 /// A rehearsal `accounts.yaml` with `count` (1..=500) sample accounts: unique TEST-NET IPs in
