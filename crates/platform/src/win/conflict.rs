@@ -12,8 +12,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
 use crate::win::wfp::{
-    PortSide, WfpAction, WfpFilterSpec, WfpLayer, WfpMatch, IPPLANE_SUBLAYER_GUID,
-    IPPLANE_SUBLAYER_WEIGHT,
+    v4_mask, PortSide, WfpAction, WfpFilterSpec, WfpLayer, WfpMatch, IPPLANE_SUBLAYER_GUID,
+    IPPLANE_SUBLAYER_WEIGHT, LAN_V4, LAN_V6,
 };
 
 /// Inclusive range over addresses, ports or protocol numbers.
@@ -283,9 +283,9 @@ fn dims_of(layer: WfpLayer, conds: &[Cond]) -> Dims {
     })
 }
 
-fn spec_conds(m: WfpMatch) -> Vec<Cond> {
+fn spec_conds(spec: &WfpFilterSpec) -> Vec<Cond> {
     let one = |f, v: u128| Cond::In(f, vec![(v, v)]);
-    match m {
+    match spec.matcher {
         WfpMatch::RemoteV4 { addr, mask } => {
             vec![Cond::In(Field::RemoteAddr, vec![v4_range(addr, mask)])]
         }
@@ -310,6 +310,25 @@ fn spec_conds(m: WfpMatch) -> Vec<Cond> {
             one(Field::RemoteAddr, u128::from_be_bytes(addr)),
             one(Field::RemotePort, port.into()),
         ],
+        WfpMatch::Lan if spec.layer.is_v6() => vec![Cond::In(
+            Field::RemoteAddr,
+            LAN_V6
+                .iter()
+                .map(|(a, p)| v6_range(a.to_be_bytes(), *p))
+                .collect(),
+        )],
+        WfpMatch::Lan => vec![Cond::In(
+            Field::RemoteAddr,
+            LAN_V4
+                .iter()
+                .map(|(a, p)| v4_range(*a, v4_mask(*p)))
+                .collect(),
+        )],
+        WfpMatch::OffLoopback { proto } => {
+            let mut v = vec![Cond::NonLoopback];
+            v.extend(proto.map(|p| one(Field::Proto, p.into())));
+            v
+        }
     }
 }
 
@@ -507,7 +526,7 @@ fn own_state(state: &WfpState, expected: &[WfpFilterSpec]) -> Finding {
     Finding {
         verdict: Verdict::Pass,
         text: format!(
-            "sublayer IppLane có đủ PERMIT ({} filter, trong đó {blocks} BLOCK khóa làn), \
+            "sublayer IppLane có đủ PERMIT ({} filter, trong đó {blocks} BLOCK khóa làn hoặc chống rò rỉ), \
              trọng số thật 0x{:04X}",
             own.len(),
             sub.weight
@@ -588,7 +607,7 @@ pub fn analyze(state: &WfpState, expected: &[WfpFilterSpec]) -> Report {
     let mut windows_routine: BTreeSet<u64> = BTreeSet::new();
     let mut other_callouts: BTreeSet<u64> = BTreeSet::new();
     for spec in expected.iter().filter(|s| s.action == WfpAction::Permit) {
-        let permit = dims_of(spec.layer, &spec_conds(spec.matcher));
+        let permit = dims_of(spec.layer, &spec_conds(spec));
         for b in foreign.iter().filter(|p| p.f.layer == spec.layer) {
             if b.f.action == FilterAction::Permit {
                 continue;
@@ -949,7 +968,7 @@ mod tests {
                 provider: None,
                 action: FilterAction::Permit,
                 weight: s.weight.into(),
-                conds: spec_conds(s.matcher),
+                conds: spec_conds(s),
             })
             .collect();
         own.push(InstalledFilter {

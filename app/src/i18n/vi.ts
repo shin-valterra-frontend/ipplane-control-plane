@@ -52,6 +52,8 @@ export const vi = {
   off: "TẮT",
   on: "BẬT",
   hardPermit: "Cho phép cứng đang bật",
+  leakGuard: (programs: number, reason?: string) =>
+    `Chống rò rỉ trình duyệt: ${programs > 0 ? `${programs} ứng dụng (UDP + IPv6)` : `TẮT (${reason ?? "không rõ"})`}`,
   softPermit: "Cho phép mềm",
   softPermitTip: "Luật PERMIT của IppLane là loại mềm: VPN hoặc tường lửa khác vẫn chặn đè được. Kiểm tra bằng: ipplane-diag --wfp-check",
   lights: {

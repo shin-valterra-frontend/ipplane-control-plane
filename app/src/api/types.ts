@@ -51,6 +51,8 @@ export interface FleetSnapshot {
   light: Light;
   /** Why the engine is down or restarting. */
   engineNote?: string | null;
+  /** Browsers kept from sending UDP/IPv6 around their local port; absent while the engine is off. */
+  leakGuard?: { programs: number; reason?: string } | null;
   activeSessions: number;
   /** Accounts proven to pass through their proxy. */
   online: number;
@@ -272,6 +274,8 @@ export interface FleetApi {
   poolMatchRollback(): Promise<void>;
   /** Backend toast (e.g. "Đã tắt VPN và dọn WFP" before exit); returns an unsubscribe. */
   onToast?(cb: (message: string) => void): Promise<() => void>;
+  /** The engine died, came back or isolated an account: the snapshot on screen is out of date. */
+  onChanged?(cb: () => void): Promise<() => void>;
   getPools(): Promise<PoolsView>;
   poolOptions(): Promise<PoolOptions>;
   /** Dry-run of adding a pool or syncing a preset: nothing is written. */

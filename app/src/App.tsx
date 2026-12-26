@@ -52,6 +52,13 @@ export function App({ api, onClose }: { api: FleetApi; onClose?: () => void }) {
     return () => off?.();
   }, [api, store]);
 
+  // The engine died, came back or isolated an account: show it now, not at the next poll.
+  useEffect(() => {
+    let off: (() => void) | undefined;
+    void api.onChanged?.(() => void store.getState().load()).then((u) => { off = u; });
+    return () => off?.();
+  }, [api, store]);
+
   // Progress lines of the one-switch ON ("Đang tìm proxy…") appear inline under the switch.
   useEffect(() => {
     let off: (() => void) | undefined;
@@ -99,7 +106,7 @@ export function App({ api, onClose }: { api: FleetApi; onClose?: () => void }) {
               <SocialFleetSection s={s.social} accounts={s.accountList} geoDb={s.geoDb}
                 onProbe={probe} onEdit={st.openEditor} onGeoHelp={() => setHelp(true)}
                 onRetry={(network) => void st.request({ kind: "retryQuarantine", network })} />
-              <KillSwitchCard k={s.killSwitch} healthPct={s.systemHealthPct} tailscalePrefix={s.badges.tailscalePrefix}
+              <KillSwitchCard k={s.killSwitch} leakGuard={s.leakGuard} healthPct={s.systemHealthPct} tailscalePrefix={s.badges.tailscalePrefix}
                 onCleanup={() => void st.request({ kind: "wfpCleanup" })}
                 onDiags={() => void api.diagnostics().then(setDiag)} />
               {diag && <div className="mono" style={{ fontSize: 11, color: "var(--text-2)" }}>{diag}</div>}

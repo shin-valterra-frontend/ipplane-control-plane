@@ -97,6 +97,29 @@ describe("App", () => {
     expect(screen.queryByText(/Cho phép cứng/)).toBeNull();
   });
 
+  it("says whether the browsers are kept from going around the local port", async () => {
+    const api = new MockApi();
+    api.override = (s) => { s.leakGuard = { programs: 2 }; };
+    const { unmount } = render(<App api={api} />);
+    expect(await screen.findByText(/Chống rò rỉ trình duyệt: 2 ứng dụng/)).toBeInTheDocument();
+    unmount();
+    api.override = (s) => { s.leakGuard = { programs: 0, reason: "không thấy trình duyệt nào" }; };
+    render(<App api={api} />);
+    expect(await screen.findByText(/Chống rò rỉ trình duyệt: TẮT \(không thấy trình duyệt nào\)/)).toBeInTheDocument();
+  });
+
+  it("reloads at once when the backend says the engine changed", async () => {
+    const api = new MockApi();
+    api.override = (s) => { s.light = "green"; };
+    render(<App api={api} />);
+    await vi_waitFor(() => expect(screen.getByTestId("light")).toHaveAttribute("data-light", "green"));
+    await vi_waitFor(() => expect(api.changedCb).not.toBeNull());
+    api.override = (s) => { s.light = "checking"; };
+    api.changedCb!();
+    // well below the 5 s poll
+    await vi_waitFor(() => expect(screen.getByTestId("light")).toHaveAttribute("data-light", "checking"), { timeout: 500 });
+  });
+
   it("the manual tools live under a collapsed Nâng cao, not on the main screen", async () => {
     const api = new MockApi();
     render(<App api={api} onClose={() => {}} />);

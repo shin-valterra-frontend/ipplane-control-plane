@@ -22,6 +22,20 @@ describe("fleet store", () => {
     expect(s.social.matrix).toHaveLength(96);
   });
 
+  it("an answer that was asked for earlier never replaces a newer one", async () => {
+    await ctx.store.getState().load();
+    const base = ctx.store.getState().snapshot!;
+    const answers: ((light: "green" | "checking") => void)[] = [];
+    ctx.api.getSnapshot = () => new Promise((done) => { answers.push((light) => done({ ...base, light })); });
+    const slow = ctx.store.getState().load(); // read just before the engine died
+    const fresh = ctx.store.getState().load(); // asked for by the "engine changed" event
+    answers[1]!("checking");
+    await fresh;
+    answers[0]!("green");
+    await slow;
+    expect(ctx.store.getState().snapshot!.light).toBe("checking");
+  });
+
   it("every write goes through a dry-run preview first", async () => {
     await ctx.store.getState().load();
     await ctx.store.getState().request({ kind: "syncPreset" });

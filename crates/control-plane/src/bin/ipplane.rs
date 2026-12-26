@@ -869,6 +869,13 @@ fn run_fleet<B: ipplane_control_plane::fleet::FleetBackend>(
         }
         Ok(plan)
     }));
+    let apps = ipplane_control_plane::leak_guard::installed_apps(
+        fleet.leak_policy(),
+        &|name| std::env::var(name).ok(),
+        &|path| std::path::Path::new(path).is_file(),
+    );
+    fleet.enable_leak_guard(&apps);
+    eprintln!("INFO leak guard: {:?}", fleet.leak_guard());
     fleet.attach_gateway(&o.root);
     for (acc, port) in {
         let mut v: Vec<_> = fleet.local_ports().into_iter().collect();

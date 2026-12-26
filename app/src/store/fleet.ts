@@ -89,6 +89,9 @@ function unproven(s: FleetSnapshot): FleetSnapshot {
 const msg = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 export function createFleetStore(api: FleetApi) {
+  // Snapshots can overtake each other; one that was asked for earlier must not replace a newer one.
+  let asked = 0;
+  let shown = 0;
   return createStore<FleetState>((set, get) => ({
     snapshot: null,
     error: null,
@@ -107,9 +110,15 @@ export function createFleetStore(api: FleetApi) {
     editor: null,
 
     async load() {
+      const mine = ++asked;
       try {
-        set({ snapshot: await api.getSnapshot(), error: null });
+        const snapshot = await api.getSnapshot();
+        if (mine < shown) return;
+        shown = mine;
+        set({ snapshot, error: null });
       } catch (e) {
+        if (mine < shown) return;
+        shown = mine;
         const old = get().snapshot;
         set({ error: msg(e), snapshot: old && unproven(old) });
       }

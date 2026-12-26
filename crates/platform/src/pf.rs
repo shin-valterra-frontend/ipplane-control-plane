@@ -82,6 +82,11 @@ fn render_one(s: &WfpFilterSpec) -> Result<String, PfError> {
         WfpLayer::AuthConnectV6 => ("out", "inet6"),
         WfpLayer::AuthRecvAcceptV6 => ("in", "inet6"),
     };
+    if !s.apps.is_empty() {
+        return Err(PfError::Render(
+            "pf cannot limit a rule to one program".into(),
+        ));
+    }
     let mut proto: Option<String> = None;
     let mut remote_addr: Option<String> = None;
     let mut remote_port: Option<u16> = None;
@@ -109,6 +114,9 @@ fn render_one(s: &WfpFilterSpec) -> Result<String, PfError> {
             proto = Some("{ tcp udp }".to_owned());
             remote_addr = Some(v6(addr, 128));
             remote_port = Some(port);
+        }
+        WfpMatch::Lan | WfpMatch::OffLoopback { .. } => {
+            return Err(PfError::Render("only used in per-program rules".into()));
         }
     }
     let endpoint = |addr: Option<&String>, port: Option<u16>| {
@@ -445,6 +453,7 @@ mod tests {
             },
             weight: 14,
             action: WfpAction::Permit,
+            apps: Vec::new(),
         });
         assert!(matches!(render_rules(&specs), Err(PfError::Render(_))));
     }

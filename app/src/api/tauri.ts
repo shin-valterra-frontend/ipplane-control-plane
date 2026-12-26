@@ -37,6 +37,10 @@ export class TauriApi implements FleetApi {
     const { listen } = await import("@tauri-apps/api/event");
     return listen<string>("ipplane-toast", (e) => cb(e.payload));
   }
+  async onChanged(cb: () => void) {
+    const { listen } = await import("@tauri-apps/api/event");
+    return listen("ipplane-changed", () => cb());
+  }
   fitHeight(height: number) { return invoke<void>("fit_height", { height }); }
   minimizeWindow() { return invoke<void>("minimize_window"); }
   closeWindow() { return invoke<void>("close_window"); }

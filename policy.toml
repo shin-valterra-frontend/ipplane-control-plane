@@ -21,3 +21,19 @@ nonce_ring_size = 1000
 cidrs = ["100.64.0.0/10", "192.168.0.0/16", "10.0.0.0/8", "fd7a:115c:a1e0::/48"]
 media_udp_ports = [9000]
 media_tcp_ports = [1935]
+
+# Browsers that may not go around their local proxy port: no UDP (QUIC, WebRTC, DNS) and no IPv6
+# off this machine, except to the LAN, Tailscale and the media ports above. Windows only.
+# Add the full path of any other browser you use; Tailscale, OBS and SRT programs are refused.
+[leak_guard]
+enabled = true
+apps = [
+  '%ProgramFiles%\Google\Chrome\Application\chrome.exe',
+  '%ProgramFiles(x86)%\Google\Chrome\Application\chrome.exe',
+  '%LOCALAPPDATA%\Google\Chrome\Application\chrome.exe',
+  '%ProgramFiles(x86)%\Microsoft\Edge\Application\msedge.exe',
+  '%ProgramFiles%\Microsoft\Edge\Application\msedge.exe',
+  '%ProgramFiles%\Mozilla Firefox\firefox.exe',
+  '%ProgramFiles%\BraveSoftware\Brave-Browser\Application\brave.exe',
+  '%LOCALAPPDATA%\Programs\Opera\opera.exe',
+]

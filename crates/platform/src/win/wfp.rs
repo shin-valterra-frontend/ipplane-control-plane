@@ -5,7 +5,7 @@
 
 use std::net::IpAddr;
 
-use ipplane_domain::killswitch::KillPlan;
+use ipplane_domain::killswitch::{KillPlan, LaneBlock, LANE_BLOCK_WEIGHT};
 use ipplane_domain::quarantine::{BypassSet, Plane};
 use ipplane_domain::snapshot::RuleDescriptor;
 
@@ -74,6 +74,10 @@ pub enum WfpMatch {
     LaneV4 { addr: u32, port: u16 },
     /// Exact IPv6 endpoint (remote address /128 and remote port, any protocol).
     LaneV6 { addr: [u8; 16], port: u16 },
+    /// Any remote address in [`LAN_V4`] or [`LAN_V6`], whichever the layer's family is.
+    Lan,
+    /// Everything that leaves the machine (not loopback), optionally only one IP protocol.
+    OffLoopback { proto: Option<u8> },
 }
 
 /// What a matching connection gets. Bypass planning only ever produces `Permit`; `Block` exists
@@ -94,6 +98,46 @@ pub struct WfpFilterSpec {
     /// `FWP_UINT8` weight inside the IppLane sublayer (0..=15, higher wins).
     pub weight: u8,
     pub action: WfpAction,
+    /// Full paths of the only programs the filter applies to; empty = every program.
+    pub apps: Vec<String>,
+}
+
+/// IPv4 ranges a guarded program may always reach directly: Tailscale, LAN, link-local and
+/// local multicast (mDNS, SSDP), whatever `[bypass]` says.
+pub const LAN_V4: [(u32, u8); 7] = [
+    (0x6440_0000, 10), // 100.64.0.0/10
+    (0x0A00_0000, 8),  // 10.0.0.0/8
+    (0xAC10_0000, 12), // 172.16.0.0/12
+    (0xC0A8_0000, 16), // 192.168.0.0/16
+    (0xA9FE_0000, 16), // 169.254.0.0/16
+    (0xE000_0000, 24), // 224.0.0.0/24
+    (0xEFFF_0000, 16), // 239.255.0.0/16
+];
+/// IPv6 ranges a guarded program may always reach directly: unique local (Tailscale's
+/// `fd7a:115c:a1e0::/48` included), link-local, link-local multicast.
+pub const LAN_V6: [(u128, u8); 3] = [(0xfc00 << 112, 7), (0xfe80 << 112, 10), (0xff02 << 112, 16)];
+
+/// Programs whose traffic must never be blocked by application: the Tailscale, streaming and
+/// `IppLane` lanes.
+const PROTECTED_APPS: [&str; 7] = [
+    "tailscale",
+    "obs64",
+    "obs32",
+    "obs-",
+    "ffmpeg",
+    "srt-",
+    "ipplane",
+];
+
+/// Whether `path` names a program of the Tailscale, OBS/SRT or `IppLane` lanes.
+#[must_use]
+pub fn is_protected_app(path: &str) -> bool {
+    let name = path
+        .rsplit(['\\', '/'])
+        .next()
+        .unwrap_or(path)
+        .to_lowercase();
+    PROTECTED_APPS.iter().any(|p| name.starts_with(p))
 }
 
 fn weight_of(p: FilterPriority) -> u8 {
@@ -104,7 +148,7 @@ fn weight_of(p: FilterPriority) -> u8 {
     }
 }
 
-fn v4_mask(prefix: u8) -> u32 {
+pub(crate) fn v4_mask(prefix: u8) -> u32 {
     if prefix == 0 {
         0
     } else {
@@ -191,6 +235,7 @@ pub fn filter_specs(bypass: &BypassSet) -> Vec<WfpFilterSpec> {
                 matcher,
                 weight: *weight,
                 action: WfpAction::Permit,
+                apps: Vec::new(),
             });
         }
     }
@@ -206,6 +251,10 @@ pub enum RailError {
     NoControlPermit,
     /// A BLOCK is at least as heavy as the lightest PERMIT and could override the bypass.
     BlockOutranksPermit,
+    /// A BLOCK of all outbound traffic that is not limited to named programs.
+    BlockWithoutTarget,
+    /// A BLOCK aimed at a Tailscale, OBS/SRT or `IppLane` program.
+    ProtectedApp,
 }
 
 impl RailError {
@@ -215,6 +264,10 @@ impl RailError {
             Self::BlockBeforePermit => "rail: PERMIT must precede every BLOCK",
             Self::NoControlPermit => "rail: every BLOCK needs a Control PERMIT on its layer",
             Self::BlockOutranksPermit => "rail: BLOCK weight must be below every PERMIT",
+            Self::BlockWithoutTarget => "rail: a wide BLOCK must name its programs",
+            Self::ProtectedApp => {
+                "rail: Tailscale, OBS/SRT and IppLane are never blocked by program"
+            }
         }
     }
 }
@@ -239,12 +292,19 @@ pub fn validate_rails(specs: &[WfpFilterSpec]) -> Result<(), RailError> {
         .map(|s| s.weight)
         .min();
     for b in specs.iter().filter(|s| s.action == WfpAction::Block) {
+        if b.apps.is_empty() && matches!(b.matcher, WfpMatch::OffLoopback { .. }) {
+            return Err(RailError::BlockWithoutTarget);
+        }
+        if b.apps.iter().any(|a| is_protected_app(a)) {
+            return Err(RailError::ProtectedApp);
+        }
         let covered = specs.iter().any(|p| {
             p.action == WfpAction::Permit
                 && p.layer == b.layer
+                && (p.apps.is_empty() || p.apps == b.apps)
                 && matches!(
                     p.matcher,
-                    WfpMatch::RemoteV4 { .. } | WfpMatch::RemoteV6 { .. }
+                    WfpMatch::RemoteV4 { .. } | WfpMatch::RemoteV6 { .. } | WfpMatch::Lan
                 )
         });
         if !covered {
@@ -260,9 +320,20 @@ pub fn validate_rails(specs: &[WfpFilterSpec]) -> Result<(), RailError> {
 /// Bypass PERMITs first, then one outbound BLOCK per lane (V4 or V6 connect layer).
 #[must_use]
 pub fn kill_specs(bypass: &BypassSet, plan: &KillPlan) -> Vec<WfpFilterSpec> {
+    fleet_specs(bypass, &[], &plan.blocks)
+}
+
+/// The whole filter set of a running fleet: PERMITs first (bypass, then the LAN of the guarded
+/// programs `apps`), then the BLOCKs. A guarded program may not send UDP (QUIC, WebRTC, DNS) or
+/// any IPv6 off the machine, except to the LAN and the bypass; its loopback traffic, and so
+/// its local proxy port, is never touched. IPv4 TCP stays open: the check is per program, and
+/// blocking it would cut the operator's ordinary browsing.
+#[must_use]
+pub fn fleet_specs(bypass: &BypassSet, apps: &[String], lanes: &[LaneBlock]) -> Vec<WfpFilterSpec> {
     let mut out = filter_specs(bypass);
+    out.extend(guard_specs(apps));
     let acct = FilterPriority::Account;
-    for b in &plan.blocks {
+    for b in lanes {
         let tag = acct.tag(&format!("kill-{}", b.account.0));
         let (layer, matcher) = match b.ip {
             IpAddr::V4(v4) => (
@@ -286,9 +357,46 @@ pub fn kill_specs(bypass: &BypassSet, plan: &KillPlan) -> Vec<WfpFilterSpec> {
             matcher,
             weight: b.weight,
             action: WfpAction::Block,
+            apps: Vec::new(),
         });
     }
     out
+}
+
+fn guard_specs(apps: &[String]) -> Vec<WfpFilterSpec> {
+    if apps.is_empty() {
+        return Vec::new();
+    }
+    let ctl = FilterPriority::Control;
+    let acct = FilterPriority::Account;
+    let spec = |tag: String, layer: WfpLayer, matcher, weight, action| WfpFilterSpec {
+        name: format!("{tag}@{}", layer.suffix()),
+        layer,
+        matcher,
+        weight,
+        action,
+        apps: apps.to_vec(),
+    };
+    let permits = ALL_LAYERS.map(|l| {
+        spec(
+            ctl.tag("leak-lan"),
+            l,
+            WfpMatch::Lan,
+            weight_of(ctl),
+            WfpAction::Permit,
+        )
+    });
+    let blocks = [V4_LAYERS, V6_LAYERS].concat().into_iter().map(|l| {
+        let proto = if l.is_v6() { None } else { Some(17) };
+        spec(
+            acct.tag("leak-direct"),
+            l,
+            WfpMatch::OffLoopback { proto },
+            LANE_BLOCK_WEIGHT,
+            WfpAction::Block,
+        )
+    });
+    permits.into_iter().chain(blocks).collect()
 }
 
 /// Recover the rule a filter name was built from; `None` for filters IppLane does not own.
@@ -323,6 +431,8 @@ pub use sys::{WfpBackend, WfpEngine, WfpError, WfpKill};
 #[cfg(windows)]
 #[allow(unsafe_code)] // the only FFI module; every block below carries `// SAFETY:`
 mod sys {
+    use std::cell::RefCell;
+    use std::collections::HashMap;
     use std::ffi::c_void;
     use std::sync::Arc;
     use std::thread::JoinHandle;
@@ -338,13 +448,14 @@ mod sys {
     use windows::Win32::NetworkManagement::WindowsFilteringPlatform::{
         FwpmEngineClose0, FwpmEngineOpen0, FwpmFilterAdd0, FwpmFilterCreateEnumHandle0,
         FwpmFilterDeleteById0, FwpmFilterDestroyEnumHandle0, FwpmFilterEnum0, FwpmFreeMemory0,
-        FwpmSubLayerAdd0, FwpmSubLayerDeleteByKey0, FwpmTransactionAbort0, FwpmTransactionBegin0,
-        FwpmTransactionCommit0, FWPM_ACTION0, FWPM_CONDITION_IP_LOCAL_PORT,
-        FWPM_CONDITION_IP_PROTOCOL, FWPM_CONDITION_IP_REMOTE_ADDRESS,
-        FWPM_CONDITION_IP_REMOTE_PORT, FWPM_DISPLAY_DATA0, FWPM_FILTER0, FWPM_FILTER_CONDITION0,
-        FWPM_LAYER_ALE_AUTH_CONNECT_V4, FWPM_LAYER_ALE_AUTH_CONNECT_V6,
-        FWPM_LAYER_ALE_AUTH_RECV_ACCEPT_V4, FWPM_LAYER_ALE_AUTH_RECV_ACCEPT_V6, FWPM_SESSION0,
-        FWPM_SESSION_FLAG_DYNAMIC, FWPM_SUBLAYER0, FWP_ACTION_BLOCK, FWP_ACTION_PERMIT,
+        FwpmGetAppIdFromFileName0, FwpmSubLayerAdd0, FwpmSubLayerDeleteByKey0,
+        FwpmTransactionAbort0, FwpmTransactionBegin0, FwpmTransactionCommit0, FWPM_ACTION0,
+        FWPM_CONDITION_ALE_APP_ID, FWPM_CONDITION_IP_LOCAL_PORT, FWPM_CONDITION_IP_PROTOCOL,
+        FWPM_CONDITION_IP_REMOTE_ADDRESS, FWPM_CONDITION_IP_REMOTE_PORT, FWPM_DISPLAY_DATA0,
+        FWPM_FILTER0, FWPM_FILTER_CONDITION0, FWPM_LAYER_ALE_AUTH_CONNECT_V4,
+        FWPM_LAYER_ALE_AUTH_CONNECT_V6, FWPM_LAYER_ALE_AUTH_RECV_ACCEPT_V4,
+        FWPM_LAYER_ALE_AUTH_RECV_ACCEPT_V6, FWPM_SESSION0, FWPM_SESSION_FLAG_DYNAMIC,
+        FWPM_SUBLAYER0, FWP_ACTION_BLOCK, FWP_ACTION_PERMIT, FWP_BYTE_BLOB, FWP_BYTE_BLOB_TYPE,
         FWP_CONDITION_VALUE0, FWP_CONDITION_VALUE0_0, FWP_MATCH_EQUAL, FWP_UINT16, FWP_UINT8,
         FWP_V4_ADDR_AND_MASK, FWP_V4_ADDR_MASK, FWP_VALUE0, FWP_VALUE0_0,
     };
@@ -360,8 +471,8 @@ mod sys {
     use windows::Win32::System::Rpc::RPC_C_AUTHN_WINNT;
 
     use super::{
-        rules_from_names, validate_rails, PortSide, WfpAction, WfpFilterSpec, WfpLayer, WfpMatch,
-        IPPLANE_SUBLAYER_GUID, IPPLANE_SUBLAYER_WEIGHT,
+        rules_from_names, v4_mask, validate_rails, PortSide, WfpAction, WfpFilterSpec, WfpLayer,
+        WfpMatch, IPPLANE_SUBLAYER_GUID, IPPLANE_SUBLAYER_WEIGHT, LAN_V4, LAN_V6,
     };
     use crate::win::conflict::{
         complement, v4_range, v6_range, Cond, Field, FilterAction, InstalledFilter, Provider,
@@ -600,6 +711,9 @@ mod sys {
         handle: HANDLE,
         dynamic: bool,
         installed: AtomicBool,
+        /// WFP ids of the guarded programs. Kept, because a browser update may have its file
+        /// missing for a moment, and that must not make a lane block fail.
+        app_ids: RefCell<HashMap<String, Vec<u8>>>,
     }
 
     // SAFETY: a WFP engine handle is a process-wide RPC binding usable from any thread; moving the
@@ -634,6 +748,7 @@ mod sys {
                 handle,
                 dynamic: flags & FWPM_SESSION_FLAG_DYNAMIC != 0,
                 installed: AtomicBool::new(false),
+                app_ids: RefCell::default(),
             })
         }
 
@@ -795,7 +910,53 @@ mod sys {
             specs.iter().map(|s| self.add_filter(s)).collect()
         }
 
+        /// The id WFP uses for the program at `path`; the file must exist the first time.
+        fn app_id(&self, path: &str) -> Result<Vec<u8>, WfpError> {
+            if let Some(id) = self.app_ids.borrow().get(path) {
+                return Ok(id.clone());
+            }
+            let file = wide(path);
+            let mut blob: *mut FWP_BYTE_BLOB = std::ptr::null_mut();
+            // SAFETY: `file` is NUL-terminated and outlives the call; `blob` is a valid out-pointer.
+            check("FwpmGetAppIdFromFileName0", unsafe {
+                FwpmGetAppIdFromFileName0(PCWSTR(file.as_ptr()), &mut blob)
+            })?;
+            // SAFETY: on success `blob` points to a blob whose `data` holds `size` bytes.
+            let id = unsafe {
+                let b = &*blob;
+                std::slice::from_raw_parts(b.data, b.size as usize).to_vec()
+            };
+            let mut p = blob.cast::<c_void>();
+            // SAFETY: allocated by the call above and freed exactly once.
+            unsafe { FwpmFreeMemory0(&mut p) };
+            self.app_ids
+                .borrow_mut()
+                .insert(path.to_owned(), id.clone());
+            Ok(id)
+        }
+
         fn add_filter(&self, spec: &WfpFilterSpec) -> Result<u64, WfpError> {
+            // Several conditions on one field are OR-ed by WFP, different fields are AND-ed.
+            let mut ids = spec
+                .apps
+                .iter()
+                .map(|a| self.app_id(a))
+                .collect::<Result<Vec<_>, _>>()?;
+            let mut blobs: Vec<FWP_BYTE_BLOB> = ids
+                .iter_mut()
+                .map(|id| FWP_BYTE_BLOB {
+                    size: u32::try_from(id.len()).expect("a program id is a short path"),
+                    data: id.as_mut_ptr(),
+                })
+                .collect();
+            let mut lan4 = LAN_V4.map(|(addr, p)| FWP_V4_ADDR_AND_MASK {
+                addr,
+                mask: v4_mask(p),
+            });
+            let mut lan6 = LAN_V6.map(|(addr, p)| FWP_V6_ADDR_AND_MASK {
+                addr: addr.to_be_bytes(),
+                prefixLength: p,
+            });
             let mut name = wide(&spec.name);
             let mut addr_mask = match spec.matcher {
                 WfpMatch::RemoteV4 { addr, mask } => FWP_V4_ADDR_AND_MASK { addr, mask },
@@ -905,7 +1066,58 @@ mod sys {
                         },
                     },
                 ],
+                WfpMatch::Lan if spec.layer.is_v6() => lan6
+                    .iter_mut()
+                    .map(|a| FWPM_FILTER_CONDITION0 {
+                        fieldKey: FWPM_CONDITION_IP_REMOTE_ADDRESS,
+                        matchType: FWP_MATCH_EQUAL,
+                        conditionValue: FWP_CONDITION_VALUE0 {
+                            r#type: FWP_V6_ADDR_MASK,
+                            Anonymous: FWP_CONDITION_VALUE0_0 { v6AddrMask: a },
+                        },
+                    })
+                    .collect(),
+                WfpMatch::Lan => lan4
+                    .iter_mut()
+                    .map(|a| FWPM_FILTER_CONDITION0 {
+                        fieldKey: FWPM_CONDITION_IP_REMOTE_ADDRESS,
+                        matchType: FWP_MATCH_EQUAL,
+                        conditionValue: FWP_CONDITION_VALUE0 {
+                            r#type: FWP_V4_ADDR_MASK,
+                            Anonymous: FWP_CONDITION_VALUE0_0 { v4AddrMask: a },
+                        },
+                    })
+                    .collect(),
+                WfpMatch::OffLoopback { proto } => {
+                    let mut v = vec![FWPM_FILTER_CONDITION0 {
+                        fieldKey: FWPM_CONDITION_FLAGS,
+                        matchType: FWP_MATCH_FLAGS_NONE_SET,
+                        conditionValue: FWP_CONDITION_VALUE0 {
+                            r#type: FWP_UINT32,
+                            Anonymous: FWP_CONDITION_VALUE0_0 {
+                                uint32: FWP_CONDITION_FLAG_IS_LOOPBACK,
+                            },
+                        },
+                    }];
+                    v.extend(proto.map(|p| FWPM_FILTER_CONDITION0 {
+                        fieldKey: FWPM_CONDITION_IP_PROTOCOL,
+                        matchType: FWP_MATCH_EQUAL,
+                        conditionValue: FWP_CONDITION_VALUE0 {
+                            r#type: FWP_UINT8,
+                            Anonymous: FWP_CONDITION_VALUE0_0 { uint8: p },
+                        },
+                    }));
+                    v
+                }
             };
+            conds.extend(blobs.iter_mut().map(|b| FWPM_FILTER_CONDITION0 {
+                fieldKey: FWPM_CONDITION_ALE_APP_ID,
+                matchType: FWP_MATCH_EQUAL,
+                conditionValue: FWP_CONDITION_VALUE0 {
+                    r#type: FWP_BYTE_BLOB_TYPE,
+                    Anonymous: FWP_CONDITION_VALUE0_0 { byteBlob: b },
+                },
+            }));
             let filter = FWPM_FILTER0 {
                 displayData: FWPM_DISPLAY_DATA0 {
                     name: PWSTR(name.as_mut_ptr()),
@@ -922,7 +1134,7 @@ mod sys {
                     r#type: FWP_UINT8,
                     Anonymous: FWP_VALUE0_0 { uint8: spec.weight },
                 },
-                numFilterConditions: u32::try_from(conds.len()).expect("1 or 2 conditions"),
+                numFilterConditions: u32::try_from(conds.len()).expect("a handful of conditions"),
                 filterCondition: conds.as_mut_ptr(),
                 action: FWPM_ACTION0 {
                     r#type: match spec.action {
@@ -934,7 +1146,8 @@ mod sys {
                 ..Default::default()
             };
             let mut id = 0u64;
-            // SAFETY: `filter`, `conds`, `addr_mask`, `addr6` and `name` are all alive until after the call
+            // SAFETY: `filter`, `conds`, `addr_mask`, `addr6`, `lan4`, `lan6`, `blobs`, `ids` and `name`
+            // are all alive until after the call
             // and the pointers inside `filter` point into them; WFP copies what it keeps.
             let code = unsafe { FwpmFilterAdd0(self.handle, &filter, None, Some(&mut id)) };
             check("FwpmFilterAdd0", code)?;
@@ -1596,5 +1809,148 @@ mod tests {
             s.weight = 15;
         }
         assert_eq!(validate_rails(&specs), Err(RailError::BlockOutranksPermit));
+    }
+
+    // ---------- leak guard (per program) ----------
+
+    const CHROME: &str = "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe";
+
+    fn guarded() -> Vec<WfpFilterSpec> {
+        fleet_specs(&bypass_v6(), &[CHROME.into()], &lane_plan().blocks)
+    }
+
+    #[test]
+    fn a_guarded_browser_loses_udp_on_v4_and_everything_on_v6() {
+        let blocks: Vec<(WfpLayer, WfpMatch)> = guarded()
+            .into_iter()
+            .filter(|s| s.action == WfpAction::Block && !s.apps.is_empty())
+            .map(|s| (s.layer, s.matcher))
+            .collect();
+        let udp = WfpMatch::OffLoopback { proto: Some(17) };
+        let all = WfpMatch::OffLoopback { proto: None };
+        assert_eq!(
+            blocks,
+            [
+                (WfpLayer::AuthConnectV4, udp),
+                (WfpLayer::AuthRecvAcceptV4, udp),
+                (WfpLayer::AuthConnectV6, all),
+                (WfpLayer::AuthRecvAcceptV6, all),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_guard_only_ever_names_the_given_programs_and_keeps_their_lan() {
+        let specs = guarded();
+        assert_eq!(validate_rails(&specs), Ok(()));
+        for b in specs
+            .iter()
+            .filter(|s| matches!(s.matcher, WfpMatch::OffLoopback { .. }))
+        {
+            assert_eq!(b.apps, [CHROME]);
+            assert!(b.weight < 8);
+            assert!(
+                specs.iter().any(|p| p.action == WfpAction::Permit
+                    && p.layer == b.layer
+                    && p.matcher == WfpMatch::Lan
+                    && p.apps == b.apps),
+                "LAN stays open on {:?}",
+                b.layer
+            );
+        }
+        // the lane kill still applies to every program, the engine included
+        assert!(specs
+            .iter()
+            .filter(|s| matches!(s.matcher, WfpMatch::LaneV4 { .. } | WfpMatch::LaneV6 { .. }))
+            .all(|s| s.apps.is_empty()));
+    }
+
+    #[test]
+    fn no_guarded_program_means_no_guard_filter() {
+        assert_eq!(
+            fleet_specs(&bypass_v6(), &[], &[]),
+            filter_specs(&bypass_v6())
+        );
+    }
+
+    #[test]
+    fn lan_ranges_cover_tailscale_and_private_networks_and_no_public_address() {
+        let v4 = |ip: &str| {
+            let ip = u32::from(ip.parse::<std::net::Ipv4Addr>().unwrap());
+            LAN_V4.iter().any(|(a, p)| ip & v4_mask(*p) == *a)
+        };
+        for lan in [
+            "100.64.0.1",
+            "100.127.255.254",
+            "10.1.2.3",
+            "172.16.0.1",
+            "172.31.255.1",
+            "192.168.1.9",
+            "169.254.1.1",
+            "224.0.0.251",
+            "239.255.255.250",
+        ] {
+            assert!(v4(lan), "{lan}");
+        }
+        for public in [
+            "8.8.8.8",
+            "100.63.0.1",
+            "100.128.0.1",
+            "172.32.0.1",
+            "74.125.250.129",
+        ] {
+            assert!(!v4(public), "{public}");
+        }
+        let v6 = |ip: &str| {
+            let ip = u128::from(ip.parse::<std::net::Ipv6Addr>().unwrap());
+            LAN_V6
+                .iter()
+                .any(|(a, p)| ip & (u128::MAX << (128 - u32::from(*p))) == *a)
+        };
+        for lan in ["fd7a:115c:a1e0::1", "fe80::1", "ff02::fb"] {
+            assert!(v6(lan), "{lan}");
+        }
+        for public in ["2001:4860:4860::8888", "2606:4700::1111", "ff0e::1"] {
+            assert!(!v6(public), "{public}");
+        }
+    }
+
+    #[test]
+    fn rails_refuse_a_wide_block_for_every_program_or_for_a_protected_one() {
+        let with_apps = |apps: Vec<String>| {
+            let mut specs = guarded();
+            for s in &mut specs {
+                if matches!(s.matcher, WfpMatch::OffLoopback { .. }) {
+                    s.apps.clone_from(&apps);
+                }
+            }
+            validate_rails(&specs)
+        };
+        assert_eq!(with_apps(vec![]), Err(RailError::BlockWithoutTarget));
+        for app in [
+            "C:\\Program Files\\Tailscale\\tailscaled.exe",
+            "C:\\Program Files\\obs-studio\\bin\\64bit\\OBS64.exe",
+            "D:/tools/ffmpeg.exe",
+            "D:/tools/srt-live-transmit.exe",
+            "ipplane.exe",
+        ] {
+            assert_eq!(
+                with_apps(vec![CHROME.into(), app.into()]),
+                Err(RailError::ProtectedApp),
+                "{app}"
+            );
+        }
+        assert!(!is_protected_app(CHROME));
+    }
+
+    #[test]
+    fn a_permit_for_another_program_does_not_cover_a_block() {
+        let mut specs: Vec<WfpFilterSpec> = guard_specs(&[CHROME.into()]);
+        assert!(!specs.is_empty());
+        assert_eq!(validate_rails(&specs), Ok(()));
+        for s in specs.iter_mut().filter(|s| s.action == WfpAction::Permit) {
+            s.apps = vec!["C:/other.exe".into()];
+        }
+        assert_eq!(validate_rails(&specs), Err(RailError::NoControlPermit));
     }
 }

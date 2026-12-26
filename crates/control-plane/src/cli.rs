@@ -14,7 +14,7 @@ use ipplane_domain::error::{NetFailKind, Quorum, Signal, SoftReason};
 use ipplane_domain::killswitch::{lane_of, KillError};
 use ipplane_domain::probation::CheckResult;
 
-use crate::fleet::{Fleet, FleetBackend, FleetConfig};
+use crate::fleet::{Fleet, FleetBackend, FleetConfig, LeakGuard};
 use crate::policy_loader::{load_policy, load_presets};
 
 const USAGE: &str = "usage: status | log | quit | signal <account> <throttle|netfail|hard|soft|healthy> | check <account> <clean|throttled|dirty>";
@@ -149,6 +149,10 @@ pub fn execute<B: FleetBackend>(fleet: &mut Fleet<B>, cmd: &Command) -> Result<S
                 "blocked": rows.iter().filter(|r| r.lane_blocked).count(),
                 "paused": fleet.is_paused(),
                 "armed": fleet.armed(),
+                "leakGuard": match fleet.leak_guard() {
+                    LeakGuard::On(n) => serde_json::json!({ "programs": n }),
+                    LeakGuard::Off(why) => serde_json::json!({ "programs": 0, "reason": why }),
+                },
                 "groups": groups,
                 "accounts": fleet
                     .account_details()
@@ -609,6 +613,8 @@ mod tests {
         assert_eq!(v["active"], 2);
         assert_eq!(v["paused"], false);
         assert_eq!(v["armed"], true);
+        assert_eq!(v["leakGuard"]["programs"], 0);
+        assert!(v["leakGuard"]["reason"].is_string());
         assert_eq!(v["groups"][0]["group"], "ungrouped");
         assert_eq!(v["groups"][0]["accounts"], 2);
         assert_eq!(v["dead"].as_array().unwrap().len(), 0);

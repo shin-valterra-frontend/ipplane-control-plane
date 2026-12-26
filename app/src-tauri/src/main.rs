@@ -367,6 +367,7 @@ fn snapshot_json(st: &AppState) -> Result<Value, String> {
             groups: &groups,
             rules_total,
         });
+        ui["leakGuard"] = v["leakGuard"].clone();
         ui["partial"] = json!({
             "excluded": v["excluded"].as_u64().unwrap_or(0),
             "sample": v["samples"].as_u64().unwrap_or(0),

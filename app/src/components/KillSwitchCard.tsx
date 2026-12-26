@@ -4,13 +4,14 @@ import { vi } from "../i18n/vi";
 
 interface Props {
   k: FleetSnapshot["killSwitch"];
+  leakGuard?: FleetSnapshot["leakGuard"];
   healthPct: number;
   tailscalePrefix?: string;
   onCleanup(): void;
   onDiags(): void;
 }
 
-export function KillSwitchCard({ k, healthPct, tailscalePrefix, onCleanup, onDiags }: Props) {
+export function KillSwitchCard({ k, leakGuard, healthPct, tailscalePrefix, onCleanup, onDiags }: Props) {
   return (
     <section>
       <div className="label" style={{ marginBottom: 6 }}>{vi.wfpLabel}</div>
@@ -26,6 +27,11 @@ export function KillSwitchCard({ k, healthPct, tailscalePrefix, onCleanup, onDia
           <div className="mono" style={{ fontSize: 11, color: "var(--text-2)" }}>
             {vi.mediaTunnel}: UDP {k.mediaUdp} | TCP {k.mediaTcp} · {vi.ipv6Bypass}: {k.ipv6Bypass ? vi.active : "—"}
           </div>
+          {leakGuard && (
+            <div className="mono" style={{ fontSize: 11, color: leakGuard.programs > 0 ? "var(--text-2)" : "var(--warning)" }}>
+              {vi.leakGuard(leakGuard.programs, leakGuard.reason)}
+            </div>
+          )}
           {tailscalePrefix && (
             <div className="mono" style={{ fontSize: 11, color: "var(--text-2)" }}>Tailscale v6: {tailscalePrefix}</div>
           )}

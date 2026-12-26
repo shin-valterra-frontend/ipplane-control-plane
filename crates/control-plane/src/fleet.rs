@@ -73,6 +73,13 @@ pub trait FleetBackend {
     /// # Errors
     /// A message describing why the bypass could not be installed.
     fn install_bypass(&mut self, bypass: &BypassSet) -> Result<(), String>;
+    /// Keep the programs `apps` from sending UDP or IPv6 around their local proxy port.
+    ///
+    /// # Errors
+    /// A message when the system cannot do it; the rules installed before stay in force.
+    fn guard_apps(&mut self, _apps: &[String]) -> Result<(), String> {
+        Err("hệ điều hành này không chặn được theo từng ứng dụng".into())
+    }
     /// Whether the installed rules are still in force (false after a dead-man expiry).
     fn armed(&self) -> bool {
         true
@@ -377,6 +384,15 @@ pub struct GroupRow {
     pub dead: u32,
 }
 
+/// Whether the browsers are kept from going around their local proxy port.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LeakGuard {
+    /// Not in force; the text says why.
+    Off(String),
+    /// In force for this many programs.
+    On(usize),
+}
+
 struct AccState {
     session: SessionState,
     blocked: bool,
@@ -403,6 +419,7 @@ pub struct Fleet<B: FleetBackend> {
     log: Vec<String>,
     /// Local `127.0.0.1:<port>` gateways of the ACTIVE accounts (with the data root for ports).
     gateway: Option<(Gateway, PathBuf)>,
+    leak_guard: LeakGuard,
 }
 
 impl<B: FleetBackend> Fleet<B> {
@@ -448,10 +465,42 @@ impl<B: FleetBackend> Fleet<B> {
             paused: false,
             log: Vec::new(),
             gateway: None,
+            leak_guard: LeakGuard::Off("chưa bật".into()),
         };
         fleet.journal_append("fleet.start", serde_json_value(fleet.plan.entries.len()))?;
         fleet.block_excluded()?;
         Ok(fleet)
+    }
+
+    /// Guard the browsers `apps` (see `leak_guard`). A failure never stops the fleet, whose lanes
+    /// are safe without it, but it is logged and shown.
+    pub fn enable_leak_guard(&mut self, apps: &[String]) {
+        self.leak_guard = if !self.plan.policy.leak_guard.enabled {
+            LeakGuard::Off("tắt trong policy.toml".into())
+        } else if apps.is_empty() {
+            LeakGuard::Off("không thấy trình duyệt nào trong danh sách".into())
+        } else {
+            match self.backend.guard_apps(apps) {
+                Ok(()) => LeakGuard::On(apps.len()),
+                Err(e) => LeakGuard::Off(e),
+            }
+        };
+        self.log.push(match &self.leak_guard {
+            LeakGuard::On(_) => format!("leak guard: ON for {}", apps.join(", ")),
+            LeakGuard::Off(why) => format!("leak guard: OFF ({why})"),
+        });
+    }
+
+    /// The `[leak_guard]` section this fleet runs with.
+    #[must_use]
+    pub fn leak_policy(&self) -> &crate::policy::LeakGuardPolicy {
+        &self.plan.policy.leak_guard
+    }
+
+    /// Whether the leak guard is in force.
+    #[must_use]
+    pub fn leak_guard(&self) -> &LeakGuard {
+        &self.leak_guard
     }
 
     fn now(&self) -> u64 {
@@ -1080,6 +1129,7 @@ mod tests {
         fail_kill: Arc<Mutex<Vec<String>>>,
         fail_release: Arc<Mutex<Vec<String>>>,
         expired: Arc<Mutex<bool>>,
+        fail_guard: Arc<Mutex<bool>>,
     }
 
     impl Fake {
@@ -1118,6 +1168,14 @@ mod tests {
         }
         fn remove_all(&mut self) -> Result<(), String> {
             self.events.lock().unwrap().push("remove_all".into());
+            Ok(())
+        }
+        fn guard_apps(&mut self, apps: &[String]) -> Result<(), String> {
+            if *self.fail_guard.lock().unwrap() {
+                return Err("guard boom".into());
+            }
+            let e = format!("guard:{}", apps.join(","));
+            self.events.lock().unwrap().push(e);
             Ok(())
         }
         fn armed(&self) -> bool {
@@ -1172,6 +1230,29 @@ mod tests {
 
     fn row<'a>(rows: &'a [StatusRow], who: &str) -> &'a StatusRow {
         rows.iter().find(|r| r.account.0 == who).unwrap()
+    }
+
+    // ---------- leak guard ----------
+
+    #[test]
+    fn the_leak_guard_reports_what_the_backend_really_did() {
+        let (mut fleet, fake, _) = running();
+        let app = || vec!["C:/chrome.exe".to_owned()];
+        assert!(matches!(fleet.leak_guard(), LeakGuard::Off(_)));
+        fleet.enable_leak_guard(&app());
+        assert_eq!(fleet.leak_guard(), &LeakGuard::On(1));
+        assert!(fake.events().contains(&"guard:C:/chrome.exe".to_owned()));
+
+        let (mut fleet, fake, _) = running();
+        *fake.fail_guard.lock().unwrap() = true;
+        fleet.enable_leak_guard(&app());
+        assert_eq!(fleet.leak_guard(), &LeakGuard::Off("guard boom".into()));
+        assert!(fleet.log().iter().any(|l| l.contains("guard boom")));
+
+        let (mut fleet, fake, _) = running();
+        fleet.enable_leak_guard(&[]);
+        assert!(matches!(fleet.leak_guard(), LeakGuard::Off(_)));
+        assert!(!fake.events().iter().any(|e| e.starts_with("guard")));
     }
 
     // ---------- plan / dry-run ----------
@@ -1908,9 +1989,9 @@ mod windows_backend {
 
     use ipplane_domain::accounts_loader::AccountId;
     use ipplane_domain::clock::Clock;
-    use ipplane_domain::killswitch::{KillPlan, LaneBlock};
+    use ipplane_domain::killswitch::LaneBlock;
     use ipplane_domain::quarantine::BypassSet;
-    use ipplane_platform::win::wfp::{filter_specs, kill_specs, WfpEngine, WfpKill};
+    use ipplane_platform::win::wfp::{filter_specs, fleet_specs, WfpEngine, WfpKill};
 
     use super::FleetBackend;
 
@@ -1921,6 +2002,8 @@ mod windows_backend {
         kill: Option<WfpKill>,
         bypass: Option<BypassSet>,
         blocks: Vec<LaneBlock>,
+        /// Programs under the leak guard.
+        apps: Vec<String>,
     }
 
     impl WfpFleetBackend {
@@ -1940,6 +2023,7 @@ mod windows_backend {
                 kill: None,
                 bypass: None,
                 blocks: Vec::new(),
+                apps: Vec::new(),
             })
         }
 
@@ -1960,16 +2044,8 @@ mod windows_backend {
             let (Some(kill), Some(bypass)) = (&self.kill, &self.bypass) else {
                 return Err("bypass is not installed".into());
             };
-            let plan = KillPlan {
-                blocks: self.blocks.clone(),
-                ttl_ms: self.ttl_ms,
-            };
-            let specs = if self.blocks.is_empty() {
-                filter_specs(bypass)
-            } else {
-                kill_specs(bypass, &plan)
-            };
-            kill.update(&specs).map_err(|e| e.to_string())
+            kill.update(&fleet_specs(bypass, &self.apps, &self.blocks))
+                .map_err(|e| e.to_string())
         }
     }
 
@@ -1986,6 +2062,11 @@ mod windows_backend {
             self.kill = Some(kill);
             self.bypass = Some(bypass.clone());
             Ok(())
+        }
+
+        fn guard_apps(&mut self, apps: &[String]) -> Result<(), String> {
+            let before = std::mem::replace(&mut self.apps, apps.to_vec());
+            self.push().inspect_err(|_| self.apps = before)
         }
 
         fn armed(&self) -> bool {

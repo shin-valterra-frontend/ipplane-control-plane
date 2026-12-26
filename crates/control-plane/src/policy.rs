@@ -4,6 +4,7 @@
 use ipplane_domain::canary::CanaryPolicy;
 use ipplane_domain::error::DomainError;
 use ipplane_domain::quarantine::BypassSet;
+use ipplane_platform::win::wfp::is_protected_app;
 
 /// `[blast]` section.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
@@ -40,6 +41,37 @@ pub struct BypassPolicy {
     pub media_tcp_ports: Vec<u16>,
 }
 
+/// `[leak_guard]` section: programs that may not send UDP (QUIC, WebRTC, DNS) or IPv6 off the
+/// machine while the fleet runs, except to the LAN and the bypass. Their TCP over IPv4 and their
+/// local proxy port are not touched. A file without the section gets these defaults.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct LeakGuardPolicy {
+    pub enabled: bool,
+    /// Full paths; `%NAME%` is replaced with the environment variable. Missing files are skipped.
+    pub apps: Vec<String>,
+}
+
+impl Default for LeakGuardPolicy {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            apps: [
+                r"%ProgramFiles%\Google\Chrome\Application\chrome.exe",
+                r"%ProgramFiles(x86)%\Google\Chrome\Application\chrome.exe",
+                r"%LOCALAPPDATA%\Google\Chrome\Application\chrome.exe",
+                r"%ProgramFiles(x86)%\Microsoft\Edge\Application\msedge.exe",
+                r"%ProgramFiles%\Microsoft\Edge\Application\msedge.exe",
+                r"%ProgramFiles%\Mozilla Firefox\firefox.exe",
+                r"%ProgramFiles%\BraveSoftware\Brave-Browser\Application\brave.exe",
+                r"%LOCALAPPDATA%\Programs\Opera\opera.exe",
+            ]
+            .map(str::to_owned)
+            .to_vec(),
+        }
+    }
+}
+
 /// Whole policy document.
 #[derive(Debug, Clone, PartialEq, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -51,6 +83,8 @@ pub struct Policy {
     pub blast: BlastPolicy,
     pub capability: CapabilityPolicy,
     pub bypass: BypassPolicy,
+    #[serde(default)]
+    pub leak_guard: LeakGuardPolicy,
 }
 
 impl Default for Policy {
@@ -77,6 +111,7 @@ impl Default for Policy {
                 media_udp_ports: vec![9000],
                 media_tcp_ports: vec![1935],
             },
+            leak_guard: LeakGuardPolicy::default(),
         }
     }
 }
@@ -105,7 +140,8 @@ impl Policy {
     ///
     /// # Errors
     /// [`PolicyError::Invalid`] when `blast.threshold_pct` is outside `1..=100`, a bypass CIDR
-    /// is malformed, or a bypass CIDR is `/0` (which would put every flow on the Control plane).
+    /// is malformed, a bypass CIDR is `/0` (which would put every flow on the Control plane), or
+    /// `leak_guard.apps` names a protected program or not a full path.
     pub fn validate(&self) -> Result<(), PolicyError> {
         let bypass = self
             .bypass_set()
@@ -114,6 +150,18 @@ impl Policy {
             return Err(PolicyError::Invalid(format!(
                 "bypass CIDR {c} is /0 and would disable quarantine"
             )));
+        }
+        for app in &self.leak_guard.apps {
+            if is_protected_app(app) {
+                return Err(PolicyError::Invalid(format!(
+                    "leak_guard.apps must not name a Tailscale, OBS/SRT or IppLane program: {app}"
+                )));
+            }
+            if !app.contains(['\\', '/']) {
+                return Err(PolicyError::Invalid(format!(
+                    "leak_guard.apps needs full paths, got {app}"
+                )));
+            }
         }
         if !(1..=100).contains(&self.blast.threshold_pct) {
             return Err(PolicyError::Invalid(format!(
@@ -133,6 +181,31 @@ mod tests {
     fn policy_default_matches_file() {
         let p: Policy = toml::from_str(include_str!("../../../policy.toml")).unwrap();
         assert_eq!(p, Policy::default());
+    }
+
+    #[test]
+    fn a_policy_file_from_an_older_version_gets_the_leak_guard() {
+        let file = include_str!("../../../policy.toml");
+        let old = &file[..file.find("[leak_guard]").unwrap()];
+        let p: Policy = toml::from_str(old).unwrap();
+        assert_eq!(p, Policy::default());
+        assert!(p.leak_guard.enabled);
+    }
+
+    #[test]
+    fn validate_rejects_guarding_tailscale_or_obs_and_bare_program_names() {
+        for bad in [
+            r"C:\Program Files\Tailscale\tailscaled.exe",
+            r"%ProgramFiles%\obs-studio\bin\64bit\obs64.exe",
+            "chrome.exe",
+        ] {
+            let mut p = Policy::default();
+            p.leak_guard.apps.push(bad.into());
+            assert!(
+                matches!(p.validate(), Err(PolicyError::Invalid(m)) if m.contains("leak_guard")),
+                "{bad}"
+            );
+        }
     }
 
     #[test]

@@ -161,6 +161,8 @@ export class MockApi implements FleetApi {
   partialOn = false;
   toastCb: ((m: string) => void) | null = null;
   async onToast(cb: (m: string) => void): Promise<() => void> { this.toastCb = cb; return () => { this.toastCb = null; }; }
+  changedCb: (() => void) | null = null;
+  async onChanged(cb: () => void): Promise<() => void> { this.changedCb = cb; return () => { this.changedCb = null; }; }
   autoOnCalls = 0;
   subscription = "";
   labOn = false;
